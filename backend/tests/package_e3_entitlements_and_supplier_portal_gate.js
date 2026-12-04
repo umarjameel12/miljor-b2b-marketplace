@@ -624,12 +624,16 @@ async function runE3Gate() {
       await db.query(`DELETE FROM supplier_products WHERE id IN (${createdProductIds.join(',')})`);
     }
     if (supplierId) {
+      await db.query(`DELETE FROM platform_notifications WHERE user_id = ?`, [supplierId]);
+      await db.query(`DELETE FROM catalog_moderation_logs WHERE actor_id = ?`, [supplierId]);
       await db.query(`DELETE FROM supplier_listings WHERE supplier_id = ?`, [supplierId]);
       await db.query(`DELETE FROM supplier_subscriptions WHERE supplier_id = ?`, [supplierId]);
       await db.query(`DELETE FROM supplier_profiles WHERE supplier_id = ?`, [supplierId]);
       await db.query(`DELETE FROM users WHERE id = ?`, [supplierId]);
     }
     if (adminId) {
+      await db.query(`DELETE FROM platform_notifications WHERE user_id = ?`, [adminId]);
+      await db.query(`DELETE FROM catalog_moderation_logs WHERE actor_id = ?`, [adminId]);
       await db.query(`DELETE FROM users WHERE id = ?`, [adminId]);
     }
     if (server) server.close();

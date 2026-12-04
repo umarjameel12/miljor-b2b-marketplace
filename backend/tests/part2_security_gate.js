@@ -88,6 +88,7 @@ async function runSecuritySuite() {
     const unverifiedSuppId = await createTestUser({ email: 'sec_test_unverified_supp@miljor.com', role: 'SUPPLIER', verification_status: 'PENDING_SUPPLIER_VERIFICATION' });
     const verifiedSupp1Id = await createTestUser({ email: 'sec_test_supp1@miljor.com', role: 'SUPPLIER', is_verified: 1, verification_status: 'VERIFIED' });
     const verifiedSupp2Id = await createTestUser({ email: 'sec_test_supp2@miljor.com', role: 'SUPPLIER', is_verified: 1, verification_status: 'VERIFIED' });
+    await createTestUser({ email: 'sec_test_admin@miljor.com', role: 'SUPER_ADMIN', is_verified: 1, verification_status: 'VERIFIED' });
     const suspendedUserId = await createTestUser({ email: 'sec_test_suspended@miljor.com', role: 'BUYER', verification_status: 'BLOCKED', buyer_trust_status: 'SUSPENDED' });
     const financeAdminId = await createTestUser({ email: 'sec_test_fin_admin@miljor.com', role: 'FINANCE_ADMIN', is_verified: 1, verification_status: 'VERIFIED' });
     const verifAdminId = await createTestUser({ email: 'sec_test_verif_admin@miljor.com', role: 'VERIFICATION_ADMIN', is_verified: 1, verification_status: 'VERIFIED' });
@@ -350,12 +351,12 @@ async function runSecuritySuite() {
     // -------------------------------------------------------------------------
     // TEST 15: Existing valid authentication flows still work
     // -------------------------------------------------------------------------
-    await test('15. Baseline admin account can login and access /auth/me', async () => {
+    await test('15. Isolated SUPER_ADMIN account can login and access /auth/me', async () => {
       const res = await api('/api/v1/auth/login', {
         method: 'POST',
         body: {
-          identifier: 'admin@miljor.com',
-          password: process.env.ADMIN_PASSWORD || 'Password123'
+          identifier: 'sec_test_admin@miljor.com',
+          password: testPassword
         }
       });
       assert.strictEqual(res.status, 200);
@@ -365,7 +366,7 @@ async function runSecuritySuite() {
         headers: { Authorization: `Bearer ${res.data.data.token}` }
       });
       assert.strictEqual(meRes.status, 200);
-      assert.strictEqual(meRes.data.data.user.email, 'admin@miljor.com');
+      assert.strictEqual(meRes.data.data.user.email, 'sec_test_admin@miljor.com');
       assert.strictEqual(meRes.data.data.user.role, 'SUPER_ADMIN');
     });
 

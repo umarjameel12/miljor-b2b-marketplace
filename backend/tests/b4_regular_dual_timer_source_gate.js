@@ -19,7 +19,7 @@ let passed=0;
 const check=(ok,message)=>{assert.ok(ok,message);passed++;console.log('PASS',passed,message)};
 check(migration.includes('regular_pool_payment_holds')&&migration.includes('UNIQUE KEY uq_regular_hold_order'),'Single hold per committed B4 order');
 check(!/DROP TABLE|DELETE FROM orders|DELETE FROM reservations/i.test(migration),'No destructive historical migrations');
-check(service.includes('HOLD_MINUTES = 15'),'15-minute payment initiation window');
+check(service.includes('HOLD_MINUTES = 300'),'5-hour (300-minute) Regular Pool balance-payment hold window');
 check(order.includes('createForOrder(connection')&&order.includes('orderId, reservationId:reservation.id'),'Hold created inside buyer order transaction');
 check(checkout.includes('claimCheckout(orderId,actor.id)'),'Checkout claims regular B4 hold');
 check(checkout.includes('assertCanCreateFreshCheckout(orderId,actor.id)'),'Deadline blocks new Safepay session');

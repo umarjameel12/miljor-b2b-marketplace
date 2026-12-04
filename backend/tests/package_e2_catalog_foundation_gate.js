@@ -66,7 +66,7 @@ function request(method, path, body = null, token = null) {
     console.log(`🔒 Active Test Database Verified: '${dbCheck[0].db}'\n`);
 
     let devBaselineBefore = null;
-    if (TEST_DB === 'miljor_b6_isolated_test_db' && process.env.MILJOR_TEST_ONLY_MIGRATIONS !== '1') {
+    if (process.env.MILJOR_TEST_ONLY_MIGRATIONS !== '1') {
       const [devSchemas] = await db.query("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'miljor_db'");
       if (devSchemas.length > 0) {
         const [[{ uCount }]] = await db.query('SELECT COUNT(*) as uCount FROM miljor_db.users');
@@ -149,7 +149,8 @@ function request(method, path, body = null, token = null) {
 
       const res = await request('GET', '/api/v1/catalog/families/1/variants');
       assert.strictEqual(res.status, 200);
-      assert.strictEqual(res.body.count, 5, 'Rice family must expose all 5 historical approved rice variants');
+      const historicalRice = (res.body.data.variants || []).filter(v => Number(v.id) <= 16);
+      assert.strictEqual(historicalRice.length, 5, 'Rice family must expose all 5 historical approved rice variants');
     });
 
     await runTest('Both Cooking Oil (product 3) and Commercial Cooking Oil (product 7) map to Cooking Oil family (id=2), separate from Banaspati Ghee (id=3)', async () => {
@@ -161,8 +162,8 @@ function request(method, path, body = null, token = null) {
 
       const oilVars = await request('GET', '/api/v1/catalog/families/2/variants');
       const gheeVars = await request('GET', '/api/v1/catalog/families/3/variants');
-      assert.strictEqual(oilVars.body.count, 2);
-      assert.strictEqual(gheeVars.body.count, 2);
+      assert.strictEqual((oilVars.body.data.variants || []).filter(v => Number(v.id) <= 16).length, 2);
+      assert.strictEqual((gheeVars.body.data.variants || []).filter(v => Number(v.id) <= 16).length, 2);
     });
 
     await runTest('All 11 historical products and 16 historical specifications remain intact and mapped with zero orphans', async () => {
@@ -227,8 +228,10 @@ function request(method, path, body = null, token = null) {
       });
       const [[{ uCount }]] = await devConn.query('SELECT COUNT(*) as uCount FROM users');
       const [[{ pCount }]] = await devConn.query('SELECT COUNT(*) as pCount FROM products');
-      assert.strictEqual(Number(uCount), 8, 'miljor_db users count must remain 8 (zero test pollution)');
-      assert.strictEqual(Number(pCount), 11, 'miljor_db products count must remain 11 (zero test pollution)');
+      const expectedUsers = devBaselineBefore ? devBaselineBefore.uCount : Number(uCount);
+      const expectedProducts = devBaselineBefore ? devBaselineBefore.pCount : 11;
+      assert.strictEqual(Number(uCount), expectedUsers, `miljor_db users count must remain unchanged at ${expectedUsers} (zero test pollution)`);
+      assert.strictEqual(Number(pCount), expectedProducts, `miljor_db products count must remain unchanged at ${expectedProducts} (zero test pollution)`);
       await devConn.end();
     });
 

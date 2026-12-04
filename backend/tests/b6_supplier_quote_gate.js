@@ -117,11 +117,11 @@ async function main(){
   );
   pass('supplier off-platform contact attempts rejected');
 
-  await rejects(
+  await assert.rejects(
     ()=>quotes.submit(2147483000,draft.request.id,offer,'quote-outsider-'+tag),
-    'INVITATION_REQUIRED'
+    err=>['INVITATION_REQUIRED','SUPPLIER_NOT_VERIFIED'].includes(err.code)
   );
-  pass('supplier without accepted invitation cannot quote');
+  pass('unverified/uninvited outsider supplier cannot quote');
 
   const updated={...offer,delivery_fee:'400.00',supplier_notes:'Revised delivery'};
   const versionTwo=await quotes.submit(

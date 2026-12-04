@@ -421,16 +421,22 @@ async function run() {
 
   // --- T05: Admin Grouped Delivery Business-Name Fallback ---
   await test('T05: Admin Grouped Delivery uses neutral fallback when buyer business_name is NULL or blank', async () => {
-    const [[orig]] = await db.query('SELECT business_name FROM users WHERE id = ?', [buyerC]);
+    const initialRuns = await deliveryRunService.listAdminRuns();
+    const sampleStop = initialRuns.flatMap((r) => r.stops || []).find((s) => s.order_id);
+    assert.ok(sampleStop, 'Expected at least one delivery stop in admin runs');
+    const targetOrderId = Number(sampleStop.order_id);
+    const [[ordRow]] = await db.query('SELECT buyer_id FROM orders WHERE id = ?', [targetOrderId]);
+    const targetBuyerId = Number(ordRow.buyer_id);
+    const [[orig]] = await db.query('SELECT business_name FROM users WHERE id = ?', [targetBuyerId]);
     try {
-      await db.query("UPDATE users SET business_name = '' WHERE id = ?", [buyerC]);
+      await db.query("UPDATE users SET business_name = '' WHERE id = ?", [targetBuyerId]);
       const runs = await deliveryRunService.listAdminRuns();
-      const targetStop = runs.flatMap((r) => r.stops || []).find((s) => Number(s.order_id) === 396);
-      assert.ok(targetStop, 'Expected stop for Buyer C order 396 in admin runs');
-      assert.equal(targetStop.buyer_business, `Verified Buyer #${buyerC}`);
+      const targetStop = runs.flatMap((r) => r.stops || []).find((s) => Number(s.order_id) === targetOrderId);
+      assert.ok(targetStop, `Expected stop for order ${targetOrderId} in admin runs`);
+      assert.equal(targetStop.buyer_business, `Verified Buyer #${targetBuyerId}`);
       assert.ok(!String(targetStop.buyer_business).includes('@'), 'Fallback must never expose email');
     } finally {
-      await db.query('UPDATE users SET business_name = ? WHERE id = ?', [orig?.business_name ?? null, buyerC]);
+      await db.query('UPDATE users SET business_name = ? WHERE id = ?', [orig?.business_name ?? null, targetBuyerId]);
     }
   });
 

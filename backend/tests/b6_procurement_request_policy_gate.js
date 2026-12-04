@@ -44,7 +44,18 @@ fails('Reject excessive decimal scale', {...sample(),items:[{family_id:1,unit:'k
 fails('Reject unknown unit', {...sample(),items:[{family_id:1,unit:'cubic',quantity:'1'}]}, 'INVALID_PROCUREMENT_UNIT');
 fails('Reject invalid family', {...sample(),items:[{family_id:0,unit:'kg',quantity:'1'}]}, 'INVALID_PROCUREMENT_FAMILY');
 fails('Reject unknown purchasing mode', {...sample(),ownership:'HOUSEHOLD'}, 'INVALID_PROCUREMENT_MODE');
-fails('Collective join cutoff required', {...sample(),ownership:'COLLECTIVE'}, 'PROCUREMENT_JOIN_DEADLINE_REQUIRED');
+check('Collective join cutoff defaults to 48h when omitted', () => {
+  const before = Date.now();
+  const x = normalizeRequestDraft({ ...sample(), ownership: 'COLLECTIVE' });
+  assert.ok(x.join_deadline, 'Default join_deadline must be set for collective requests');
+  const diffHours = (new Date(x.join_deadline).getTime() - before) / 3600000;
+  assert.ok(diffHours >= 47.9 && diffHours <= 48.2, `Expected ~48h default join_deadline, got ${diffHours.toFixed(2)}h`);
+});
+fails('Reject collective join cutoff beyond 72h max', {
+  ...sample(),
+  ownership: 'COLLECTIVE',
+  join_deadline: new Date(Date.now() + 73 * 3600000).toISOString()
+}, 'GROUP_FORMATION_MAX_EXCEEDED');
 fails('Single buyer cannot set collective cutoff', {...sample(),join_deadline:new Date(Date.now()+86400000).toISOString()}, 'INVALID_PROCUREMENT_JOIN');
 fails('Reject timezone-less deadline', {...sample(),quote_deadline:'2030-01-01T12:00:00'}, 'INVALID_PROCUREMENT_DEADLINE');
 fails('Reject quote deadline earlier than join cutoff', {...sample(),ownership:'COLLECTIVE',join_deadline:new Date(Date.now()+2*86400000).toISOString(),quote_deadline:new Date(Date.now()+86400000).toISOString()}, 'INVALID_PROCUREMENT_DEADLINE');

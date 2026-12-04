@@ -29,12 +29,12 @@ check(page.includes('promised_delivery_at')&&page.includes('hours<24||hours>72')
 check(page.includes('price_tiers:tiers')&&page.includes("form.tier2_price"),'Regular tiers preserved');
 check(page.includes('WHOLE_LOT')&&page.includes('discounted_unit_price'),'Flash selling modes and fixed price preserved');
 check(page.includes('flash')&&page.includes('best_before_date')&&page.includes('clearance_reason'),'Flash safety attributes preserved');
-check(page.includes('Save Draft')&&page.includes('Review & Publish'),'Separate supplier publish consent');
+check(page.includes('Save Draft')&&page.includes('Publish and lock commercial terms?'),'Separate supplier publish consent');
 check(app.includes('path="/supplier/pools"'),'New supplier route registered');
 check(catalog.includes('navigate(`/supplier/pools?create=1'),'Catalog Create Pool goes to unified form');
 check(dashboard.includes('to="/supplier/pools"'),'Supplier Dashboard links Pool Management');
-check(f('components/layout/AppShell.jsx').includes('to="/supplier/pools"'),'Supplier navigation offers manager');
-check(r('src/services/regularPoolPaymentHoldService.js').includes('HOLD_MINUTES = 15'),'B4 separate payment hold retained');
+check(f('components/layout/AppShell.jsx').includes("path: '/supplier/pools'"),'Supplier navigation offers manager');
+check(r('src/services/regularPoolPaymentHoldService.js').includes('HOLD_MINUTES = 300'),'B4 separate 5-hour payment hold retained');
 check(flash.includes('requestHold(')&&regular.includes('async createPool(req, res)'),'Existing B5 hold and B4 pool engines untouched');
 check(!page.includes('16 Staple Specifications')&&!page.includes('urdu_name'),'No old catalog in unified UI');
 console.log('UCP source gate prepared:',pass,'static assertions PASSED (not an integration certification)');
