@@ -180,11 +180,18 @@ export function CheckoutPage() {
   const hold = paymentStatus?.regular_pool_payment_hold;
   const isHoldExpired = hold && hold.status === 'EXPIRED';
 
-  const subtotal = Number(order?.subtotal_amount || (Number(order?.quantity || 0) * Number(order?.final_unit_price || 0)));
+  const qty = Number(order?.quantity ?? order?.total_qty ?? 0);
+  const unitPrice = Number(order?.final_unit_price ?? order?.unit_price ?? 0);
+  const unitLabel = order?.pool_unit || order?.unit || 'KG';
+  const subtotal = Number(order?.subtotal_amount || (qty * unitPrice));
   const deliveryFee = Number(order?.delivery_fee || 0);
   const platformFee = Number(order?.platform_fee || order?.buyer_platform_fee || 0);
   const taxAmount = Number(order?.tax_amount || 0);
   const totalAmount = Number(order?.total_amount || (subtotal + deliveryFee + platformFee + taxAmount));
+  const depositCredited = Number(paymentStatus?.deposit_credited_amount || 0);
+  const payableNow = depositCredited > 0
+    ? Number(paymentStatus?.payable_remaining_amount ?? Math.max(0, totalAmount - depositCredited))
+    : totalAmount;
 
   return (
     <AppShell>
@@ -318,9 +325,9 @@ export function CheckoutPage() {
                 </div>
 
                 <div className="text-right">
-                  <span className="text-xs font-sans text-stone-500 block">Committed Volume</span>
+                  <span className="text-xs font-sans text-[var(--text-secondary)] block">Committed Volume</span>
                   <span className="text-base font-bold font-mono tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                    {Number(order?.quantity || 0).toLocaleString()} {order?.unit || 'KG'}
+                    {qty.toLocaleString()} {unitLabel}
                   </span>
                 </div>
               </div>
@@ -335,7 +342,7 @@ export function CheckoutPage() {
               >
                 <span style={{ color: 'var(--text-secondary)' }}>Locked Wholesale Tier Rate</span>
                 <span className="font-mono font-semibold tabular-nums" style={{ color: 'var(--text-primary)' }}>
-                  {formatCurrency(order?.final_unit_price || 0, order?.currency)} / {order?.unit || 'KG'}
+                  {formatCurrency(unitPrice, order?.currency)} / {unitLabel}
                 </span>
               </div>
             </div>
@@ -352,8 +359,8 @@ export function CheckoutPage() {
                 <span className="text-xs font-medium uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
                   Payment Method
                 </span>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-semibold border miljor-badge-pending">
+                  <span className="w-1.5 h-1.5 rounded-full bg-current" />
                   Safepay Sandbox
                 </span>
               </div>
@@ -492,9 +499,15 @@ export function CheckoutPage() {
                   </div>
                   <div className="text-right">
                     <span className="font-mono text-xl sm:text-2xl font-bold tabular-nums" style={{ color: 'var(--brand-accent)' }}>
-                      {formatCurrency(totalAmount, order?.currency)}
+                      {formatCurrency(payableNow, order?.currency)}
                     </span>
                   </div>
+                  {depositCredited > 0 && (
+                    <div className="flex justify-between text-[11px] pt-1 text-emerald-700 dark:text-emerald-400">
+                      <span>20% Deposit Already Held in Escrow</span>
+                      <span className="font-mono font-semibold">-{formatCurrency(depositCredited, order?.currency)}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -508,7 +521,19 @@ export function CheckoutPage() {
 
               {/* Action Buttons */}
               <div className="space-y-2 pt-2">
-                {!isAlreadyPaid && !isHoldExpired ? (
+                {!isAlreadyPaid && !isHoldExpired && (order?.payment_status === 'PAYMENT_INITIATED' || paymentStatus?.lifecycle_phase === 'WAITING_FOR_PROVIDER_CONFIRMATION') && (
+                  <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300 space-y-2">
+                    <p>A Safepay payment session is already pending for this order. Verify its status before starting another attempt.</p>
+                    <Link
+                      to={`/payment/return?order_id=${orderId}`}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--brand-accent)] text-[#072a21] hover:opacity-90 transition"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Verify Existing Payment Status</span>
+                    </Link>
+                  </div>
+                )}
+                {!isAlreadyPaid && !isHoldExpired && order?.payment_status !== 'PAYMENT_INITIATED' && paymentStatus?.lifecycle_phase !== 'WAITING_FOR_PROVIDER_CONFIRMATION' ? (
                   <button
                     type="button"
                     disabled={initiating}

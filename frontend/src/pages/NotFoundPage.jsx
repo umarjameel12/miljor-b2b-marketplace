@@ -17,11 +17,17 @@ export function NotFoundPage() {
 
   return (
     <main className="flex-1 flex items-center justify-center px-6 py-20" aria-labelledby="nf-title">
-      <div className="max-w-md text-center">
-        <p className="text-xs font-sans font-semibold tracking-wider uppercase" style={{ color: 'var(--brand-accent)' }}>
-          Error 404
-        </p>
-        <h1 id="nf-title" className="font-display font-bold text-3xl mt-2" style={{ color: 'var(--text-primary)' }}>
+      <div
+        className="max-w-md w-full text-center rounded-2xl border p-8 miljor-fade-up"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)', boxShadow: 'var(--shadow-card)' }}
+      >
+        <span
+          className="inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-full border"
+          style={{ borderColor: 'var(--border-default)', color: 'var(--brand-accent)' }}
+        >
+          404 · Page Not Found
+        </span>
+        <h1 id="nf-title" className="font-display font-bold text-2xl sm:text-3xl mt-3" style={{ color: 'var(--text-primary)' }}>
           This page does not exist
         </h1>
         <p className="text-sm mt-3" style={{ color: 'var(--text-secondary)' }}>

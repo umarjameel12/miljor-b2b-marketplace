@@ -420,6 +420,28 @@ h1, h2, h3, h4, h5, h6, .font-display {
   to { opacity: 1; transform: translateY(-50%) translateX(0); }
 }
 
+@keyframes miljor-tab-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.miljor-tab-panel {
+  animation: miljor-tab-enter 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: opacity, transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .miljor-tab-panel {
+    animation: none;
+  }
+}
+
 .luxury-tooltip::before {
   content: '';
   position: absolute;
@@ -557,10 +579,18 @@ html[data-miljor-cta-shine="off"] .miljor-cta-shine::after {
   display: none !important;
   animation: none !important;
 }
+html[data-miljor-cta-shine="off"] .miljor-headline-base-shine,
+html[data-miljor-cta-shine="off"] .miljor-headline-shine {
+  animation: none !important;
+}
 @media (prefers-reduced-motion: reduce) {
   .miljor-cta-shine::after {
     animation: none !important;
     display: none !important;
+  }
+  .miljor-headline-base-shine,
+  .miljor-headline-shine {
+    animation: none !important;
   }
 }
 
@@ -3500,18 +3530,20 @@ html.dark .miljor-app-landing-theme {
   --lp-sub: #c9d4cd;
   --lp-accent: #d7bd84;
   --bg-page: #062a21;
-  --bg-surface: #103b30;
-  --bg-card: #12392e;
+  --bg-surface: rgba(11, 47, 37, 0.74);
+  --bg-card: rgba(15, 58, 45, 0.82);
+  --bg-elevated: rgba(22, 75, 58, 0.78);
+  --bg-input: rgba(7, 31, 24, 0.78);
   --bg-sidebar: rgba(7, 40, 31, 0.95);
-  --border-subtle: rgba(197, 210, 188, 0.12);
-  --border-default: rgba(200, 178, 118, 0.24);
+  --border-subtle: rgba(220, 198, 146, 0.17);
+  --border-default: rgba(220, 198, 146, 0.32);
   --text-primary: #f7f1e7;
   --text-secondary: #d2ddd6;
   --text-muted: #b6c8be;
   --brand-accent: #c8b276;
   --landing-accent-text: #d7bd84;
   --text-on-champagne: #17332a;
-  --shadow-card: 0 20px 44px rgba(0, 0, 0, 0.19);
+  --shadow-card: inset 0 1px 0 0 rgba(255, 248, 230, 0.08), 0 12px 32px rgba(2, 16, 12, 0.24);
   --shadow-elevated: 0 26px 54px rgba(0, 0, 0, 0.35);
   background:
     radial-gradient(ellipse 1100px 740px at 24% 260px, rgba(38, 115, 85, 0.55) 0%, rgba(25, 85, 64, 0.24) 50%, transparent 86%),
@@ -3522,7 +3554,14 @@ html.dark .miljor-app-landing-theme {
   color: var(--lp-ink);
 }
 
-/* Sidebar & top header: preserve original Light Theme sidebar; match Landing dark glass in Dark Theme */
+/* Sidebar & top header:
+   PRESERVED PREVIOUS DARK SIDEBAR:
+   background: rgba(7, 40, 31, 0.94) !important; border-color: rgba(207, 198, 166, 0.12) !important;
+*/
+html:not(.dark) .miljor-app-landing-theme aside {
+  background: linear-gradient(180deg, #e7d6b5 0%, #dec79e 100%) !important;
+  border-color: rgba(140, 106, 47, 0.32) !important;
+}
 html.dark .miljor-app-landing-theme aside,
 html.dark .miljor-app-landing-theme > header {
   background: rgba(7, 40, 31, 0.94) !important;
@@ -3707,7 +3746,7 @@ html.dark .miljor-app-landing-theme .landing-account-trigger:hover {
   box-shadow: none !important;
 }
 
-/* Light theme sidebar: crisp ink/forest inactive items, warm ivory active, warm cream-gold hover (no hover border) */
+/* Light theme sidebar: high-contrast champagne-sand rail, preserved original active & inactive item/icon colors */
 html:not(.dark) .miljor-app-landing-theme aside .miljor-sidebar-item-inactive {
   color: #17332a !important;
 }
@@ -3732,7 +3771,7 @@ html:not(.dark) .miljor-app-landing-theme aside button:not(.miljor-sidebar-logo-
   color: #8c6a2f !important;
 }
 
-/* Dark theme sidebar: crisp sage-ivory inactive items, emerald active, warm champagne hover (no hover border) */
+/* Dark theme sidebar: preserved original rail, active & inactive item/icon colors */
 html.dark .miljor-app-landing-theme aside .miljor-sidebar-item-inactive {
   color: #b9c8c0 !important;
 }
@@ -3747,13 +3786,13 @@ html.dark .miljor-app-landing-theme aside .miljor-sidebar-item-active svg.lucide
 }
 html.dark .miljor-app-landing-theme aside a:hover > div,
 html.dark .miljor-app-landing-theme aside button:not(.miljor-sidebar-logo-btn):hover {
-  background-color: rgba(200, 178, 118, 0.09) !important;
+  background-color: rgba(15, 90, 72, 0.52) !important;
   border-color: transparent !important;
   color: #f7f1e7 !important;
 }
 html.dark .miljor-app-landing-theme aside a:hover svg.lucide,
 html.dark .miljor-app-landing-theme aside button:not(.miljor-sidebar-logo-btn):hover svg.lucide {
-  color: #e6cf95 !important;
+  color: #dfbf85 !important;
 }
 
 .miljor-app-landing-theme .landing-signin-option:hover {
@@ -3884,37 +3923,25 @@ html.dark .miljor-app-landing-theme main .miljor-profile-signout-btn:hover {
 }
 
 /* Theme-locked luxury status badges & section kickers (immune to OS prefers-color-scheme) */
-html:not(.dark) .miljor-app-landing-theme .miljor-badge-verified {
-  background-color: #eaf3ed !important;
-  color: #144734 !important;
-  border-color: #b4d1be !important;
-}
-html.dark .miljor-app-landing-theme .miljor-badge-verified {
-  background-color: #0e382a !important;
-  color: #9be4c0 !important;
-  border-color: #21664e !important;
-}
-
-html:not(.dark) .miljor-app-landing-theme .miljor-badge-provisional {
-  background-color: #f8efdc !important;
-  color: #6b4914 !important;
-  border-color: #dec18d !important;
-}
-html.dark .miljor-app-landing-theme .miljor-badge-provisional {
-  background-color: #2d2312 !important;
-  color: #ebd096 !important;
-  border-color: #624a21 !important;
-}
-
+html:not(.dark) .miljor-badge-verified,
+html:not(.dark) .miljor-badge-provisional,
+html:not(.dark) .miljor-badge-supplier,
+html:not(.dark) .miljor-app-landing-theme .miljor-badge-verified,
+html:not(.dark) .miljor-app-landing-theme .miljor-badge-provisional,
 html:not(.dark) .miljor-app-landing-theme .miljor-badge-supplier {
-  background-color: #f8efdc !important;
-  color: #6b4914 !important;
-  border-color: #dec18d !important;
+  background-color: rgba(176, 134, 62, 0.12) !important;
+  color: #7d581b !important;
+  border-color: rgba(176, 134, 62, 0.34) !important;
 }
+html.dark .miljor-badge-verified,
+html.dark .miljor-badge-provisional,
+html.dark .miljor-badge-supplier,
+html.dark .miljor-app-landing-theme .miljor-badge-verified,
+html.dark .miljor-app-landing-theme .miljor-badge-provisional,
 html.dark .miljor-app-landing-theme .miljor-badge-supplier {
-  background-color: #2d2312 !important;
-  color: #ebd096 !important;
-  border-color: #624a21 !important;
+  background-color: rgba(215, 189, 132, 0.13) !important;
+  color: #e5ca8c !important;
+  border-color: rgba(215, 189, 132, 0.32) !important;
 }
 
 html:not(.dark) .miljor-app-landing-theme .miljor-section-kicker {
@@ -3987,4 +4014,228 @@ html:not(.dark) .miljor-app-landing-theme .text-stone-500 {
 .miljor-app-landing-theme main .rounded-2xl.border:hover,
 .miljor-app-landing-theme main .rounded-3xl.border:hover {
   border-color: rgba(197, 164, 103, 0.34);
+}
+
+/* Hide visible scrollbars globally while preserving mouse/trackpad/touch scrolling */
+html, body, #root, *, *::before, *::after {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+*::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+.miljor-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.miljor-no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Quiet-Luxury Motion Utilities */
+@keyframes miljorFadeUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes miljorAuthReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes miljorAuthItemIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.miljor-fade-up {
+  animation: miljorFadeUp 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.auth-box-enhanced.miljor-fade-up {
+  animation: miljorAuthReveal 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.auth-box-enhanced form > *,
+.miljor-auth-stagger > * {
+  animation: miljorAuthItemIn 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.auth-box-enhanced form > *:nth-child(1),
+.miljor-auth-stagger > *:nth-child(1) { animation-delay: 45ms; }
+.auth-box-enhanced form > *:nth-child(2),
+.miljor-auth-stagger > *:nth-child(2) { animation-delay: 90ms; }
+.auth-box-enhanced form > *:nth-child(3),
+.miljor-auth-stagger > *:nth-child(3) { animation-delay: 135ms; }
+.auth-box-enhanced form > *:nth-child(4),
+.miljor-auth-stagger > *:nth-child(4) { animation-delay: 180ms; }
+.auth-box-enhanced form > *:nth-child(5),
+.miljor-auth-stagger > *:nth-child(5) { animation-delay: 225ms; }
+.auth-box-enhanced form > *:nth-child(6),
+.miljor-auth-stagger > *:nth-child(6) { animation-delay: 270ms; }
+.auth-box-enhanced form > *:nth-child(n+7),
+.miljor-auth-stagger > *:nth-child(n+7) { animation-delay: 305ms; }
+
+.auth-box-enhanced input,
+.auth-box-enhanced select,
+.auth-box-enhanced textarea {
+  transition: border-color 180ms ease, box-shadow 200ms ease, background-color 180ms ease, transform 160ms ease;
+}
+
+.auth-box-enhanced input:focus,
+.auth-box-enhanced select:focus,
+.auth-box-enhanced textarea:focus {
+  box-shadow: 0 0 0 3px var(--ring-focus);
+}
+
+.auth-box-enhanced button {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, opacity 160ms ease, background-color 180ms ease;
+}
+
+.auth-box-enhanced button:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.miljor-card-lift {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease, box-shadow 220ms ease;
+}
+
+.miljor-card-lift:hover {
+  transform: translateY(-2px);
+}
+
+/* Sourcing Hub (RfqPage) consistent quiet-luxury form controls */
+.miljor-smart-hub input:not([type="checkbox"]):not([type="radio"]),
+.miljor-smart-hub select,
+.miljor-smart-hub textarea {
+  border-radius: 0.75rem;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+.miljor-smart-hub input:not([type="checkbox"]):not([type="radio"]):focus,
+.miljor-smart-hub select:focus,
+.miljor-smart-hub textarea:focus {
+  outline: none;
+  border-color: var(--brand-accent);
+  box-shadow: 0 0 0 3px var(--ring-focus);
+}
+
+/* Theme-matched semantic status badges (Unified PENDING REVIEW palette: Light antique bronze / Dark champagne) */
+html:not(.dark) .miljor-badge-pending,
+html:not(.dark) .miljor-badge-active,
+html:not(.dark) .miljor-badge-info,
+html:not(.dark) .miljor-badge-danger {
+  background-color: rgba(176, 134, 62, 0.12) !important;
+  color: #7d581b !important;
+  border-color: rgba(176, 134, 62, 0.34) !important;
+}
+html.dark .miljor-badge-pending,
+html.dark .miljor-badge-active,
+html.dark .miljor-badge-info,
+html.dark .miljor-badge-danger {
+  background-color: rgba(215, 189, 132, 0.13) !important;
+  color: #e5ca8c !important;
+  border-color: rgba(215, 189, 132, 0.32) !important;
+}
+html:not(.dark) .miljor-badge-pending.backdrop-blur-md,
+html:not(.dark) .miljor-badge-active.backdrop-blur-md,
+html:not(.dark) .miljor-badge-info.backdrop-blur-md,
+html:not(.dark) .miljor-badge-danger.backdrop-blur-md {
+  background-color: rgba(251, 246, 236, 0.94) !important;
+  color: #7d581b !important;
+  border-color: rgba(176, 134, 62, 0.45) !important;
+  box-shadow: 0 2px 8px rgba(23, 51, 42, 0.14);
+}
+html.dark .miljor-badge-pending.backdrop-blur-md,
+html.dark .miljor-badge-active.backdrop-blur-md,
+html.dark .miljor-badge-info.backdrop-blur-md,
+html.dark .miljor-badge-danger.backdrop-blur-md {
+  background-color: rgba(11, 27, 21, 0.88) !important;
+  color: #e5ca8c !important;
+  border-color: rgba(215, 189, 132, 0.38) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .miljor-fade-up,
+  .auth-box-enhanced.miljor-fade-up,
+  .auth-box-enhanced form > *,
+  .miljor-auth-stagger > * {
+    animation: none !important;
+  }
+  .miljor-card-lift,
+  .miljor-card-lift:hover,
+  .auth-box-enhanced input,
+  .auth-box-enhanced select,
+  .auth-box-enhanced textarea,
+  .auth-box-enhanced button {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+/* Luxury champagne/gold text sheen sweep for Buyer hero "Buy Better Together" */
+@keyframes miljor-headline-glow {
+  0%, 100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.14) drop-shadow(0 0 14px rgba(212, 175, 98, 0.28));
+  }
+}
+html:not(.dark) .miljor-premium-landing .landing-display .miljor-headline-base-shine {
+  color: #17332a;
+  -webkit-text-fill-color: #17332a;
+  animation: miljor-headline-glow 4.5s ease-in-out infinite;
+}
+html.dark .miljor-premium-landing .landing-display .miljor-headline-base-shine {
+  color: #f4f7f5;
+  -webkit-text-fill-color: #f4f7f5;
+  animation: miljor-headline-glow 4.5s ease-in-out infinite;
+}
+html:not(.dark) .miljor-premium-landing .landing-display .landing-display-gradient.miljor-headline-shine {
+  background-image: linear-gradient(115deg, #8b6830 0%, #b38c48 48%, #8b6830 100%) !important;
+  background-size: 100% 100% !important;
+  -webkit-background-clip: text !important;
+  background-clip: text !important;
+  -webkit-text-fill-color: transparent !important;
+  animation: miljor-headline-glow 4.5s ease-in-out infinite;
+  animation-delay: 0.35s;
+}
+html.dark .miljor-premium-landing .landing-display .landing-display-gradient.miljor-headline-shine {
+  background-image: linear-gradient(115deg, #d2b16e 0%, #f5dfa2 50%, #d2b16e 100%) !important;
+  background-size: 100% 100% !important;
+  -webkit-background-clip: text !important;
+  background-clip: text !important;
+  -webkit-text-fill-color: transparent !important;
+  animation: miljor-headline-glow 4.5s ease-in-out infinite;
+  animation-delay: 0.35s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .miljor-headline-base-shine,
+  .miljor-headline-shine {
+    animation: none !important;
+    filter: none !important;
+  }
 }

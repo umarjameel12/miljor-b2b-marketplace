@@ -46,12 +46,9 @@ export const Badge = ({
     },
   };
 
-  const style = variantStyles[variant] || variantStyles.neutral;
-
   return (
     <span
-      style={style}
-      className={`inline-flex items-center font-sans font-semibold rounded-full tracking-wide transition-colors ${
+      className={`inline-flex items-center font-sans font-semibold rounded-full border tracking-wide transition-colors miljor-badge-pending ${
         sizeClasses[size] || sizeClasses.md
       } ${className}`}
       {...props}

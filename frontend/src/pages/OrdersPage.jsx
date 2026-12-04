@@ -3,6 +3,7 @@ import apiClient from '../api/client';
 import { RegularPaymentHoldCard } from '../components/RegularPaymentHoldCard';
 import {FlashBuyerOrdersPanel} from '../components/pools/FlashBuyerOrdersPanel';
 import {BuyerRegularReservationsPanel} from '../components/pools/BuyerRegularReservationsPanel';
+import { GroupedDeliveryRunsPanel } from '../components/procurement/GroupedDeliveryRunsPanel';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { AppShell } from '../components/layout/AppShell';
@@ -26,6 +27,28 @@ export const OrdersPage = () => {
   const [flashHolds,setFlashHolds]=useState([]);
   const [ordersLoading,setOrdersLoading]=useState(false);
   const [ordersError,setOrdersError]=useState('');
+  const [fulfillmentBusyId,setFulfillmentBusyId]=useState(null);
+  const [reconcilingOrderId, setReconcilingOrderId] = useState(null);
+  const [buyerStops, setBuyerStops] = useState({});
+  const [stopNotice, setStopNotice] = useState('');
+
+  const reconcilePendingOrder = async (order) => {
+    if (reconcilingOrderId === order.id) return;
+    setReconcilingOrderId(order.id);
+    setOrdersError('');
+    try {
+      const { data: res } = await apiClient.post(`/orders/${order.id}/reconcile`);
+      await reloadOrders();
+      const d = res?.data;
+      if (d?.payment_status !== 'PAID' && d?.order_status !== 'PAID') {
+        setOrdersError(d?.message || 'Payment is still awaiting confirmation from Safepay.');
+      }
+    } catch (e) {
+      setOrdersError(e.response?.data?.error?.message || 'Unable to verify payment status with Safepay');
+    } finally {
+      setReconcilingOrderId(null);
+    }
+  };
   const isSupplier = user?.role === 'SUPPLIER';
   const regularOrders=isSupplier ? [] : realOrders.filter(order=>order.pool_id&&order.reservation_id);
   // Flash/B6 procurement orders can be legitimate without a legacy pool/reservation.
@@ -33,6 +56,132 @@ export const OrdersPage = () => {
   const procurementOrders=isSupplier ? realOrders : realOrders.filter(order=>!(order.pool_id&&order.reservation_id));
   const activeCommitmentCount=regularOrders.filter(o=>!['PAID','CANCELLED','REFUNDED'].includes(o.payment_status)).length+
     flashHolds.filter(h=>!['PAID','EXPIRED','RELEASED','FAILED'].includes(h.status)&&h.payment_status!=='PAID').length;
+  const loadBuyerStops = async (ordersList) => {
+    if (user?.role !== 'BUYER' || !Array.isArray(ordersList)) return;
+    const paidDirect = ordersList.filter((o) => !(o.pool_id && o.reservation_id) && o.payment_status === 'PAID');
+    if (!paidDirect.length) return;
+    const entries = await Promise.all(
+      paidDirect.map(async (o) => {
+        try {
+          const res = await apiClient.get(`/procurement/orders/${o.id}/delivery-stop`);
+          return [o.id, res?.data?.data?.stop || null];
+        } catch {
+          return [o.id, null];
+        }
+      })
+    );
+    const next = {};
+    for (const [oid, st] of entries) {
+      if (st) next[oid] = st;
+    }
+    setBuyerStops(next);
+  };
+
+  const reloadOrders = async () => {
+    try {
+      const ordersRes = await apiClient.get('/orders', { params: { limit: 100 } });
+      const list = ordersRes?.data?.data?.orders || ordersRes?.data?.orders || [];
+      setRealOrders(list);
+      await loadBuyerStops(list);
+    } catch (_) {}
+  };
+
+  const confirmBuyerStopReceipt = async (order, stop) => {
+    if (!stop || fulfillmentBusyId === order.id) return;
+    setFulfillmentBusyId(order.id);
+    setOrdersError('');
+    setStopNotice('');
+    try {
+      const key = `stop-confirm-${stop.run_id}-${stop.stop_id}-${Date.now()}`;
+      await apiClient.patch(
+        `/procurement/delivery-runs/${stop.run_id}/stops/${stop.stop_id}/status`,
+        { status: 'BUYER_CONFIRMED' },
+        { headers: { 'X-Idempotency-Key': key } }
+      );
+      setStopNotice(`Delivery receipt confirmed for ${order.order_code}.`);
+      await reloadOrders();
+    } catch (e) {
+      setOrdersError(e.response?.data?.error?.message || 'Unable to confirm grouped delivery receipt');
+    } finally {
+      setFulfillmentBusyId(null);
+    }
+  };
+  const nextSupplierMilestone = (status) => {
+    const map = {
+      UNPAID: 'PREPARING',
+      AWAITING_SUPPLIER_ACKNOWLEDGEMENT: 'PREPARING',
+      PREPARING: 'READY_FOR_DISPATCH',
+      READY_FOR_DISPATCH: 'DISPATCHED',
+      DISPATCHED: 'SUPPLIER_DELIVERED'
+    };
+    return map[status] || null;
+  };
+  const advanceSupplierFulfillment = async (order) => {
+    const nextStatus = nextSupplierMilestone(order.fulfillment_status);
+    if (!nextStatus) return;
+    setFulfillmentBusyId(order.id);
+    try {
+      const key = `fulfill-${order.id}-${nextStatus}-${Date.now()}`;
+      const payload = { to_status: nextStatus };
+      if (nextStatus === 'DISPATCHED') {
+        payload.delivery_method = order.delivery_type === 'SUPPLIER_PICKUP' ? 'BUYER_PICKUP' : 'SUPPLIER_FLEET';
+        payload.supplier_delivery_reference = `MJ-DSP-${order.order_code || order.id}`;
+      }
+      await apiClient.post(`/fulfillment/supplier/orders/${order.id}/transition`, payload, {
+        headers: { 'X-Idempotency-Key': key }
+      });
+      await reloadOrders();
+    } catch (e) {
+      setOrdersError(e.response?.data?.error?.message || 'Unable to update delivery milestone');
+    } finally {
+      setFulfillmentBusyId(null);
+    }
+  };
+  const reportSupplierDeliveryFailed = async (order) => {
+    setFulfillmentBusyId(order.id);
+    try {
+      const key = `fulfill-exc-${order.id}-${Date.now()}`;
+      await apiClient.post(`/fulfillment/supplier/orders/${order.id}/exception`, {
+        reason: 'DELIVERY_FAILED',
+        description: 'Supplier recorded delivery failure.'
+      }, { headers: { 'X-Idempotency-Key': key } });
+      await reloadOrders();
+    } catch (e) {
+      setOrdersError(e.response?.data?.error?.message || 'Unable to record delivery failure');
+    } finally {
+      setFulfillmentBusyId(null);
+    }
+  };
+  const confirmBuyerDelivery = async (order) => {
+    setFulfillmentBusyId(order.id);
+    try {
+      const key = `buyer-confirm-${order.id}-${Date.now()}`;
+      await apiClient.post(`/fulfillment/buyer/orders/${order.id}/confirm-receipt`, {}, {
+        headers: { 'X-Idempotency-Key': key }
+      });
+      await reloadOrders();
+    } catch (e) {
+      setOrdersError(e.response?.data?.error?.message || 'Unable to confirm delivery');
+    } finally {
+      setFulfillmentBusyId(null);
+    }
+  };
+  const reportBuyerDeliveryFailed = async (order) => {
+    setFulfillmentBusyId(order.id);
+    try {
+      const key = `buyer-dispute-${order.id}-${Date.now()}`;
+      await apiClient.post('/disputes', {
+        order_id: order.id,
+        dispute_type: 'NON_DELIVERY',
+        reason: 'Buyer reported delivery failed or undelivered.'
+      }, { headers: { 'X-Idempotency-Key': key } });
+      await reloadOrders();
+    } catch (e) {
+      setOrdersError(e.response?.data?.error?.message || 'Unable to report delivery failure');
+    } finally {
+      setFulfillmentBusyId(null);
+    }
+  };
   useEffect(()=>{
     if(!isAuthenticated) return;
     let mounted=true;
@@ -43,7 +192,9 @@ export const OrdersPage = () => {
     }
     Promise.all(promises).then(([ordersRes, flashRes])=>{
       if(mounted){
-        setRealOrders(ordersRes?.data?.data?.orders || ordersRes?.data?.orders || []);
+        const list = ordersRes?.data?.data?.orders || ordersRes?.data?.orders || [];
+        setRealOrders(list);
+        loadBuyerStops(list);
         if (flashRes) setFlashHolds(flashRes?.data?.data?.holds || []);
       }
     }).catch(e=>{if(mounted)setOrdersError(e.response?.data?.error?.message||'Could not load orders');})
@@ -53,7 +204,7 @@ export const OrdersPage = () => {
 
   return (
     <AppShell>
-      <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-8 transition-colors duration-200">
+      <div className="miljor-fade-up p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-8 transition-colors duration-200">
         {/* Page Header */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
           <div>
@@ -163,92 +314,298 @@ export const OrdersPage = () => {
         </div>
 
         {/* Filter Navigation Tabs */}
-        <div className="flex items-center gap-2 border-b pb-2" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="flex flex-wrap items-center gap-2 border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
           {[
-            { id: 'ALL', label: 'All Reservations' },
-            { id: 'ACTIVE', label: 'Active Aggregations' },
-            { id: 'LOCKED', label: 'Tier Locked' },
-            { id: 'FULFILLED', label: 'Fulfilled Batches' },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-sans transition-colors cursor-pointer ${
-                activeTab === tab.id
-                  ? 'font-semibold shadow-xs'
-                  : 'text-stone-500 hover:text-stone-800 dark:hover:text-stone-200'
-              }`}
-              style={{
-                backgroundColor: activeTab === tab.id ? 'var(--bg-sidebar-active)' : 'transparent',
-                color: activeTab === tab.id ? 'var(--text-primary)' : undefined,
-                border: activeTab === tab.id ? '1px solid var(--border-subtle)' : '1px solid transparent',
-              }}
-            >
-              {tab.label}
-            </button>
-          ))}
+            { id: 'ALL', label: 'All Orders' },
+            { id: 'PENDING', label: 'Pending Payment' },
+            { id: 'PAID', label: 'Paid & Active' },
+            { id: 'DELIVERED', label: 'Delivered' },
+          ].map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-[var(--brand-accent)] text-[var(--text-on-champagne)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
 
-        {isAuthenticated&&user?.role==='BUYER'&&<BuyerRegularReservationsPanel/>}
+        <div key={activeTab} className="miljor-tab-panel space-y-6">
+        {isAuthenticated&&user?.role==='BUYER'&& (activeTab === 'ALL' || activeTab === 'PENDING') && <BuyerRegularReservationsPanel/>}
 
         {/* Real B4 orders use authoritative payment hold status, not sample data. */}
-        {ordersLoading && <p className="text-xs text-[var(--text-muted)]">Loading your procurement orders…</p>}
+        {ordersLoading && <p className="text-xs text-[var(--text-muted)]">Loading your orders...</p>}
         {ordersError && <p role="alert" className="text-xs text-red-600">{ordersError}</p>}
-        {!ordersLoading && regularOrders.length > 0 && (
-          <section className="space-y-3" aria-label="Your pool orders">
-            <h2 className="font-semibold text-lg">Your Pool Payments</h2>
-            {regularOrders.map(order=>
-              <RegularPaymentHoldCard key={order.id} order={order}/>
-            )}
-          </section>
-        )}
-        {/* Real poolless Flash/B6 awards are first-class orders. Display only server
-            authorized order data, not preview records or fabricated payment status. */}
-        {!ordersLoading && procurementOrders.length > 0 && (
-          <section className="space-y-3" aria-label="Orders queue">
-            <h2 className="font-semibold text-lg">{isSupplier ? 'Funded Orders Awaiting Fulfillment' : 'Your Procurement Orders'}</h2>
-            {procurementOrders.map(order => (
-              <article key={order.id} className="rounded-xl border p-4 space-y-2"
-                style={{backgroundColor:'var(--bg-surface)',borderColor:'var(--border-subtle)'}}>
-                <div className="flex flex-wrap gap-2 justify-between items-center">
-                  <span className="font-semibold text-sm">{order.order_code}</span>
-                  <span className="text-xs font-medium">{order.payment_status || 'AWAITING_PAYMENT'}</span>
-                </div>
-                <p className="text-sm">{order.product_title || 'Procurement Order'}</p>
-                <div className="flex flex-wrap gap-3 text-xs items-center justify-between" style={{color:'var(--text-muted)'}}>
-                  <div className="flex flex-wrap gap-3">
-                    <span>Order status: {order.order_status || 'PENDING'}</span>
-                    <span>Fulfillment: {order.fulfillment_status || 'NOT_STARTED'}</span>
-                    <span>Total: PKR {Number(order.total_amount || 0).toLocaleString('en-PK',{minimumFractionDigits:2,maximumFractionDigits:2})}</span>
+        {(() => {
+          const matchesOrderTab = (o) => {
+            if (activeTab === 'ALL') return true;
+            const isPaid = o.payment_status === 'PAID' || o.order_status === 'PAID';
+            const isDelivered = o.fulfillment_status === 'BUYER_CONFIRMED' || o.fulfillment_status === 'DELIVERED';
+            if (activeTab === 'DELIVERED') return isDelivered;
+            if (activeTab === 'PAID') return isPaid && !isDelivered;
+            if (activeTab === 'PENDING') return !isPaid && !['CANCELLED', 'REFUNDED'].includes(o.payment_status);
+            return true;
+          };
+          const filteredRegular = regularOrders.filter(matchesOrderTab);
+          const filteredProcurement = procurementOrders.filter(matchesOrderTab);
+          const filteredHolds = flashHolds.filter((h) => {
+            if (activeTab === 'ALL') return true;
+            const isPaid = h.payment_status === 'PAID' || h.status === 'PAID';
+            if (activeTab === 'PENDING') return !isPaid && !['EXPIRED', 'RELEASED', 'FAILED'].includes(h.status);
+            if (activeTab === 'PAID') return isPaid;
+            return false;
+          });
+          const formatFriendlyStatus = (val) => {
+            const map = {
+              AWAITING_PAYMENT: 'Awaiting Payment',
+              PAYMENT_INITIATED: 'Payment Pending Verification',
+              PAID: 'Paid',
+              PENDING: 'Pending',
+              NOT_STARTED: 'Preparing',
+              BUYER_CONFIRMED: 'Delivered',
+              DELIVERED: 'Delivered',
+              DISPATCHED: 'Dispatched',
+            };
+            return map[val] || String(val || '').replace(/_/g, ' ');
+          };
+          return (
+            <>
+              {!ordersLoading && filteredRegular.length > 0 && (
+                <section className="space-y-3" aria-label="Your pool orders">
+                  <h2 className="font-semibold text-base sm:text-lg text-[var(--text-primary)]">Pool Orders &amp; Payments</h2>
+                  {filteredRegular.map((order) => (
+                    <div key={order.id} className="space-y-2">
+                      <RegularPaymentHoldCard order={order} />
+                      {!isSupplier && (order.payment_status === 'PAID' || order.order_status === 'PAID') && (
+                        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-[var(--text-primary)]">Delivery Status:</span>
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold border miljor-badge-pending">
+                              {formatFriendlyStatus(order.fulfillment_status || 'AWAITING_SUPPLIER_ACKNOWLEDGEMENT')}
+                            </span>
+                          </div>
+                          {['DISPATCHED', 'SUPPLIER_DELIVERED'].includes(order.fulfillment_status) && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={fulfillmentBusyId === order.id}
+                                onClick={() => confirmBuyerDelivery(order)}
+                                className="landing-gradient-cta px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--brand-accent)] text-[#072a21] hover:opacity-90 transition cursor-pointer disabled:opacity-40"
+                              >
+                                {fulfillmentBusyId === order.id ? 'Confirming…' : 'Confirm Delivery'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={fulfillmentBusyId === order.id}
+                                onClick={() => reportBuyerDeliveryFailed(order)}
+                                className="px-3 py-1.5 rounded-xl text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition cursor-pointer disabled:opacity-40"
+                              >
+                                Delivery Failed
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              )}
+
+              {!ordersLoading && filteredProcurement.length > 0 && (
+                <section className="space-y-3" aria-label="Orders queue">
+                  <h2 className="font-semibold text-base sm:text-lg text-[var(--text-primary)]">
+                    {isSupplier ? 'Assigned Orders & Delivery Fulfillment' : 'Direct & Sourcing Orders'}
+                  </h2>
+                  <div className="space-y-3">
+                    {filteredProcurement.map((order) => {
+                      const isPaid = order.payment_status === 'PAID' || order.order_status === 'PAID';
+                      return (
+                        <article
+                          key={order.id}
+                          className="rounded-2xl border p-4 sm:p-5 space-y-3 transition-colors"
+                          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                        >
+                          <div className="flex flex-wrap gap-2 justify-between items-center">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-sm text-[var(--text-primary)]">
+                                {order.product_title || 'Wholesale Order'}
+                              </span>
+                              <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+                                {order.order_code}
+                              </span>
+                            </div>
+                            <span
+                              className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
+                                isPaid
+                                  ? 'miljor-badge-active'
+                                  : order.in_payment_grace
+                                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                    : 'miljor-badge-pending'
+                              }`}
+                            >
+                              {!isPaid && order.in_payment_grace
+                                ? 'Payment Grace Window (30m)'
+                                : formatFriendlyStatus(order.payment_status || 'AWAITING_PAYMENT')}
+                            </span>
+                          </div>
+                          {!isPaid && order.in_payment_grace && order.grace_expires_at && (
+                            <div
+                              data-testid={`payment-grace-banner-${order.id}`}
+                              className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-[var(--text-secondary)]"
+                            >
+                              <strong className="text-[var(--text-primary)]">30-minute payment grace active:</strong>{' '}
+                              Your stock reservation is still held. Complete payment by{' '}
+                              <span className="font-medium text-[var(--text-primary)]">
+                                {new Date(String(order.grace_expires_at).replace(' ', 'T') + (String(order.grace_expires_at).endsWith('Z') ? '' : 'Z')).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </span>{' '}
+                              before this order expires.
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap gap-3 text-xs items-center justify-between pt-1 border-t border-[var(--border-subtle)]">
+                            <div className="flex flex-wrap gap-x-4 gap-y-1 text-[var(--text-secondary)]">
+                              <span>
+                                <strong>Delivery:</strong> {formatFriendlyStatus(order.fulfillment_status || 'NOT_STARTED')}
+                              </span>
+                              <span>
+                                <strong>Total:</strong> PKR{' '}
+                                {Number(order.total_amount || 0).toLocaleString('en-PK', {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}
+                              </span>
+                            </div>
+                            {!isPaid && order.payment_status === 'PAYMENT_INITIATED' ? (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={reconcilingOrderId === order.id}
+                                  onClick={() => reconcilePendingOrder(order)}
+                                  className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--brand-accent)] text-[#072a21] hover:opacity-90 transition inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
+                                >
+                                  <span>{reconcilingOrderId === order.id ? 'Checking Safepay…' : 'Verify Payment Status'}</span>
+                                </button>
+                                <Link
+                                  to={`/payment/return?order_id=${order.id}`}
+                                  className="miljor-btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                                >
+                                  <span>Check Status Page</span>
+                                </Link>
+                              </div>
+                            ) : !isPaid && !['CANCELLED', 'EXPIRED'].includes(order.order_status) && order.payment_status !== 'PAYMENT_FAILED' ? (
+                              <Link
+                                to={`/checkout/${order.id}`}
+                                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--brand-accent)] text-[var(--text-on-champagne)] hover:opacity-90 transition inline-flex items-center gap-1.5 shadow-2xs"
+                              >
+                                <span>Pay &amp; Confirm</span>
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </Link>
+                            ) : !isPaid ? (
+                              <span className="text-xs font-medium text-[var(--text-muted)]">
+                                {order.order_status === 'CANCELLED' || order.payment_status === 'PAYMENT_FAILED' ? 'Expired / Cancelled' : formatFriendlyStatus(order.order_status)}
+                              </span>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Link
+                                  to={`/payment/return?order_id=${order.id}`}
+                                  className="miljor-btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                                >
+                                  <Receipt className="w-3.5 h-3.5" />
+                                  <span>View Receipt</span>
+                                </Link>
+                                {isSupplier && nextSupplierMilestone(order.fulfillment_status) && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={fulfillmentBusyId === order.id}
+                                      onClick={() => advanceSupplierFulfillment(order)}
+                                      className="landing-gradient-cta px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--brand-accent)] text-[#072a21] hover:opacity-90 transition cursor-pointer disabled:opacity-40"
+                                    >
+                                      {fulfillmentBusyId === order.id ? 'Updating…' : `Mark ${formatFriendlyStatus(nextSupplierMilestone(order.fulfillment_status))}`}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={fulfillmentBusyId === order.id}
+                                      onClick={() => reportSupplierDeliveryFailed(order)}
+                                      className="px-3 py-2 rounded-xl text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition cursor-pointer disabled:opacity-40"
+                                    >
+                                      Delivery Failed
+                                    </button>
+                                  </>
+                                )}
+                                {!isSupplier && buyerStops[order.id] && (
+                                  <div className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+                                    <div className="text-[var(--text-secondary)]">
+                                      <strong>Grouped Delivery Stop #{buyerStops[order.id].stop_id}</strong> · Run #{buyerStops[order.id].run_id} · {String(buyerStops[order.id].delivery_day).slice(0, 10)} ({buyerStops[order.id].delivery_window}) · Status: <strong>{buyerStops[order.id].stop_status}</strong>
+                                    </div>
+                                    {buyerStops[order.id].stop_status === 'SUPPLIER_DELIVERED' && (
+                                      <button
+                                        type="button"
+                                        disabled={fulfillmentBusyId === order.id}
+                                        onClick={() => confirmBuyerStopReceipt(order, buyerStops[order.id])}
+                                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--brand-accent)] text-[#072a21] hover:opacity-90 transition cursor-pointer disabled:opacity-40"
+                                      >
+                                        {fulfillmentBusyId === order.id ? 'Confirming…' : 'Confirm Stop Receipt'}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                                {!isSupplier && ['DISPATCHED', 'SUPPLIER_DELIVERED'].includes(order.fulfillment_status) && !buyerStops[order.id] && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={fulfillmentBusyId === order.id}
+                                      onClick={() => confirmBuyerDelivery(order)}
+                                      className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--brand-accent)] text-[#072a21] hover:opacity-90 transition cursor-pointer disabled:opacity-40"
+                                    >
+                                      {fulfillmentBusyId === order.id ? 'Confirming…' : 'Confirm Delivery'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={fulfillmentBusyId === order.id}
+                                      onClick={() => reportBuyerDeliveryFailed(order)}
+                                      className="px-3 py-2 rounded-xl text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition cursor-pointer disabled:opacity-40"
+                                    >
+                                      Delivery Failed
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
                   </div>
-                  {order.payment_status !== 'PAID' && order.order_status !== 'PAID' ? (
-                    <Link
-                      to={`/checkout/${order.id}`}
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--brand-accent)] text-[#072a21] hover:opacity-90 transition flex items-center gap-1.5 shadow-2xs"
-                    >
-                      <span>Complete Checkout</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </Link>
-                  ) : (
-                    <Link
-                      to={`/payment/return?order_id=${order.id}`}
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 hover:bg-emerald-500/20 transition flex items-center gap-1.5"
-                    >
-                      <Receipt className="w-3.5 h-3.5" />
-                      <span>View Receipt & Escrow</span>
-                    </Link>
-                  )}
-                </div>
-              </article>
-            ))}
-          </section>
-        )}
-        {!ordersLoading && flashHolds.length>0&&<FlashBuyerOrdersPanel holds={flashHolds}
-          onRefresh={async()=>{
-            const res=await apiClient.get('/flash-pools/holds/mine');
-            if(res?.data?.success)setFlashHolds(res.data.data?.holds||[]);
-          }}/>}
+                </section>
+              )}
+
+              {!ordersLoading && isSupplier && (
+                <GroupedDeliveryRunsPanel onRunUpdated={reloadOrders} />
+              )}
+
+              {!ordersLoading && filteredHolds.length > 0 && (
+                <FlashBuyerOrdersPanel
+                  holds={filteredHolds}
+                  onRefresh={async () => {
+                    const res = await apiClient.get('/flash-pools/holds/mine');
+                    if (res?.data?.success) setFlashHolds(res.data.data?.holds || []);
+                  }}
+                />
+              )}
+            </>
+          );
+        })()}
+        </div>
         {!ordersLoading && !ordersError && regularOrders.length === 0 && procurementOrders.length===0 && flashHolds.length===0 && (
           <>
         {/* Empty State / Truthful Real Data Display */}
@@ -339,7 +696,7 @@ export const OrdersPage = () => {
                 </h3>
               </div>
               <div className="flex items-center gap-2">
-                <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                <span className="px-3 py-1 rounded-full text-xs font-semibold border miljor-badge-active">
                   Wholesale Tier 2 Locked · Rs. 295/kg
                 </span>
               </div>
@@ -347,20 +704,20 @@ export const OrdersPage = () => {
 
             {/* 5-Stage Milestone Progress Tracker */}
             <div>
-              <p className="text-xs font-medium mb-3 text-stone-500">Live Batch Aggregation & Delivery Pipeline</p>
+              <p className="text-xs font-medium mb-3 text-[var(--text-secondary)]">Live Batch Aggregation &amp; Delivery Pipeline</p>
               <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-center text-xs">
-                <div className="p-3 rounded-xl border bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200">
-                  <CheckCircle2 className="w-4 h-4 mx-auto mb-1 text-emerald-600" />
+                <div className="p-3 rounded-xl border bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="w-4 h-4 mx-auto mb-1 text-emerald-600 dark:text-emerald-400" />
                   <span className="font-semibold block text-[11px]">1. Pooled</span>
                   <span className="text-[10px] opacity-80">5,000 kg Met</span>
                 </div>
-                <div className="p-3 rounded-xl border bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200">
-                  <CheckCircle2 className="w-4 h-4 mx-auto mb-1 text-emerald-600" />
+                <div className="p-3 rounded-xl border bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="w-4 h-4 mx-auto mb-1 text-emerald-600 dark:text-emerald-400" />
                   <span className="font-semibold block text-[11px]">2. Tier Locked</span>
                   <span className="text-[10px] opacity-80">Rs. 295 / kg</span>
                 </div>
-                <div className="p-3 rounded-xl border bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200">
-                  <Clock className="w-4 h-4 mx-auto mb-1 text-amber-600 animate-pulse" />
+                <div className="p-3 rounded-xl border bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300">
+                  <Clock className="w-4 h-4 mx-auto mb-1 text-amber-600 dark:text-amber-400" />
                   <span className="font-semibold block text-[11px]">3. QC Testing</span>
                   <span className="text-[10px] opacity-80">Moisture &lt; 12%</span>
                 </div>

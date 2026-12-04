@@ -34,10 +34,12 @@ export function PaymentReturnPage() {
   const [state, setState] = useState(isCancelRoute ? 'CANCELLED' : 'VERIFYING');
   const [paymentData, setPaymentData] = useState(null);
   const [errorMessage, setErrorMessage] = useState('');
+  const [statusNote, setStatusNote] = useState('');
   const [reconciling, setReconciling] = useState(false);
   const reconciledRef = useRef(false);
 
   const checkStatusAndReconcile = useCallback(async () => {
+    if (reconciling) return;
     if (!orderId) {
       setState('ERROR');
       setErrorMessage('Order reference was not provided in the return callback.');
@@ -46,6 +48,7 @@ export function PaymentReturnPage() {
 
     setReconciling(true);
     setErrorMessage('');
+    setStatusNote('');
 
     try {
       // Step 1: Read current authoritative order status
@@ -71,18 +74,26 @@ export function PaymentReturnPage() {
           if (updatedData?.payment_status === 'PAID' || updatedData?.order_status === 'PAID') {
             setState('PAID');
           } else {
+            const reconInfo = reconcileRes?.data;
+            setStatusNote(
+              reconInfo?.message ||
+              (reconInfo?.provider_state
+                ? `Safepay status: ${reconInfo.provider_state} (Checked at ${new Date().toLocaleTimeString()})`
+                : `Still awaiting Safepay confirmation (Checked at ${new Date().toLocaleTimeString()}).`)
+            );
             setState('PENDING');
           }
         } else {
+          setStatusNote(`Still awaiting Safepay confirmation (Checked at ${new Date().toLocaleTimeString()}).`);
           setState('PENDING');
         }
       } catch (reconErr) {
-        // If reconciliation encountered an error, fall back to current status state
-        if (statusData?.payment_status === 'PAYMENT_INITIATED') {
-          setState('PENDING');
-        } else {
-          setState('PENDING');
-        }
+        setErrorMessage(
+          reconErr?.response?.data?.error?.message ||
+          reconErr?.message ||
+          'Unable to reconcile payment status with Safepay.'
+        );
+        setState('PENDING');
       }
     } catch (err) {
       setState('ERROR');
@@ -94,7 +105,7 @@ export function PaymentReturnPage() {
     } finally {
       setReconciling(false);
     }
-  }, [orderId]);
+  }, [orderId, reconciling]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -162,7 +173,7 @@ export function PaymentReturnPage() {
             </div>
 
             <div className="space-y-2">
-              <span className="text-[11px] font-mono uppercase tracking-wider px-2.5 py-0.5 rounded-full border bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20">
+              <span className="text-[11px] font-mono uppercase tracking-wider px-2.5 py-0.5 rounded-full border miljor-badge-active">
                 Payment Confirmed & Secured in Escrow
               </span>
               <h1 className="text-2xl sm:text-3xl font-display font-bold" style={{ color: 'var(--text-primary)' }}>
@@ -255,7 +266,7 @@ export function PaymentReturnPage() {
             </div>
 
             <div className="space-y-2">
-              <span className="text-[11px] font-mono uppercase tracking-wider px-2.5 py-0.5 rounded-full border bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20">
+              <span className="text-[11px] font-mono uppercase tracking-wider px-2.5 py-0.5 rounded-full border miljor-badge-pending">
                 Payment Awaiting Confirmation
               </span>
               <h1 className="text-2xl sm:text-3xl font-display font-bold" style={{ color: 'var(--text-primary)' }}>
@@ -264,6 +275,16 @@ export function PaymentReturnPage() {
               <p className="text-xs sm:text-sm max-w-lg mx-auto" style={{ color: 'var(--text-muted)' }}>
                 Your payment was received by the payment processor and is undergoing final settlement verification. You can refresh below or check your orders dashboard.
               </p>
+              {errorMessage && (
+                <div role="alert" className="max-w-lg mx-auto p-3 rounded-xl border border-red-500/30 bg-red-500/10 text-xs text-red-500 dark:text-red-400">
+                  {errorMessage}
+                </div>
+              )}
+              {!errorMessage && statusNote && (
+                <div role="status" className="max-w-lg mx-auto p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
+                  {statusNote}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">

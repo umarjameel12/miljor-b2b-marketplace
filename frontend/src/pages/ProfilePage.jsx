@@ -92,14 +92,14 @@ export const ProfilePage = () => {
           <h2 className="font-display font-bold text-2xl" style={{ color: 'var(--text-primary)' }}>
             Sign In Required
           </h2>
-          <p className="text-xs text-stone-500">
+          <p className="text-xs text-[var(--text-secondary)]">
             Please sign in to view your business profile, order milestones, and volume procurement records.
           </p>
           <div className="pt-2">
             <Link to="/login">
               <button
                 type="button"
-                className="px-6 py-2.5 rounded-full text-xs font-semibold shadow-xs"
+                className="px-6 py-2.5 rounded-xl text-xs font-semibold shadow-xs cursor-pointer"
                 style={{
                   backgroundColor: 'var(--brand-accent)',
                   color: 'var(--text-on-champagne)',
@@ -118,7 +118,7 @@ export const ProfilePage = () => {
 
   return (
     <AppShell title={isAdmin ? 'Admin Account Profile' : isSupplier ? 'Supplier Business Portal' : 'Buyer Account Profile'}>
-      <div className="p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto space-y-6">
+      <div className="miljor-fade-up p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto space-y-6">
         {/* Profile Header Banner */}
         <div
           className="p-6 sm:p-7 rounded-3xl border relative overflow-hidden"
@@ -301,9 +301,13 @@ export const ProfilePage = () => {
                     <MapPin className="w-4 h-4 text-[var(--brand-accent)]" />
                   </div>
                   <div>
-                    <span className="text-[11px] font-medium block" style={{ color: 'var(--text-secondary)' }}>Operational Cluster</span>
+                    <span className="text-[11px] font-medium block" style={{ color: 'var(--text-secondary)' }}>
+                      {isAdmin ? 'Governance Jurisdiction' : 'Operational Cluster'}
+                    </span>
                     <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      {user?.area || (user?.base_cluster_id ? `Lahore Cluster #${user.base_cluster_id}` : 'Lahore — Not Configured')}
+                      {isAdmin
+                        ? 'All Lahore Clusters (Platform-Wide)'
+                        : user?.area || (user?.base_cluster_id ? `Lahore Cluster #${user.base_cluster_id}` : 'Lahore — Not Configured')}
                     </span>
                   </div>
                 </div>
@@ -490,60 +494,62 @@ export const ProfilePage = () => {
           </div>
         )}
 
-        {/* Quick Nav Action Links */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Link
-            to="/orders"
-            className="p-4 rounded-2xl border flex items-center justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--brand-accent)]"
-            style={{
-              backgroundColor: 'var(--bg-card)',
-              borderColor: 'var(--border-default)',
-            }}
-          >
-            <div className="flex items-center gap-3.5">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center border shrink-0"
-                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-              >
-                <ClipboardList className="w-5 h-5 text-emerald-800 dark:text-champagne" />
+        {/* Quick Nav Action Links (Buyers & Suppliers only — Admins use Administration Workspaces) */}
+        {!isAdmin && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Link
+              to="/orders"
+              className="p-4 rounded-2xl border flex items-center justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--brand-accent)]"
+              style={{
+                backgroundColor: 'var(--bg-card)',
+                borderColor: 'var(--border-default)',
+              }}
+            >
+              <div className="flex items-center gap-3.5">
+                <div
+                  className="w-10 h-10 rounded-xl flex items-center justify-center border shrink-0"
+                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <ClipboardList className="w-5 h-5 text-emerald-800 dark:text-champagne" />
+                </div>
+                <div>
+                  <span className="font-semibold text-xs block" style={{ color: 'var(--text-primary)' }}>
+                    View Orders & Reservations
+                  </span>
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Track batch milestones and delivery fulfillment
+                  </span>
+                </div>
               </div>
-              <div>
-                <span className="font-semibold text-xs block" style={{ color: 'var(--text-primary)' }}>
-                  View Orders & Reservations
-                </span>
-                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  Track batch milestones and delivery fulfillment
-                </span>
-              </div>
-            </div>
-          </Link>
+            </Link>
 
-          <Link
-            to="/pools"
-            className="p-4 rounded-2xl border flex items-center justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--brand-accent)]"
-            style={{
-              backgroundColor: 'var(--bg-card)',
-              borderColor: 'var(--border-default)',
-            }}
-          >
-            <div className="flex items-center gap-3.5">
-              <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center border shrink-0"
-                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
-              >
-                <Layers className="w-5 h-5 text-emerald-800 dark:text-champagne" />
+            <Link
+              to="/pools"
+              className="p-4 rounded-2xl border flex items-center justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--brand-accent)]"
+              style={{
+                backgroundColor: 'var(--bg-card)',
+                borderColor: 'var(--border-default)',
+              }}
+            >
+              <div className="flex items-center gap-3.5">
+                <div
+                  className="w-10 h-10 rounded-xl flex items-center justify-center border shrink-0"
+                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <Layers className="w-5 h-5 text-emerald-800 dark:text-champagne" />
+                </div>
+                <div>
+                  <span className="font-semibold text-xs block" style={{ color: 'var(--text-primary)' }}>
+                    Explore Wholesale Pools
+                  </span>
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    Browse live commodities and reserve volume
+                  </span>
+                </div>
               </div>
-              <div>
-                <span className="font-semibold text-xs block" style={{ color: 'var(--text-primary)' }}>
-                  Explore Wholesale Pools
-                </span>
-                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  Browse live commodities and reserve volume
-                </span>
-              </div>
-            </div>
-          </Link>
-        </div>
+            </Link>
+          </div>
+        )}
       </div>
     </AppShell>
   );

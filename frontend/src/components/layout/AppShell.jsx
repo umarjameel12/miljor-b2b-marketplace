@@ -5,7 +5,7 @@ import { useTheme, THEME_MODES } from '../../context/ThemeContext';
 import { Logo } from '../ui/Logo';
 import { Drawer } from '../ui/Drawer';
 import FLAGS from '../../config/featureFlags';
-import { unifiedPoolsApi } from '../../api/unifiedPools';
+import apiClient from '../../api/client';
 import {
   Layers,
   ClipboardList,
@@ -24,6 +24,9 @@ import {
   X,
   Building2,
   ShieldCheck,
+  Package,
+  Plus,
+  Archive,
 } from 'lucide-react';
 
 /**
@@ -102,38 +105,53 @@ export const AppShell = ({ children }) => {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [mobileNotificationsOpen, setMobileNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
-  const [readNotificationIds, setReadNotificationIds] = useState(new Set());
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsError, setNotificationsError] = useState('');
 
-  // Genuine backend alerts/notifications loader
-  useEffect(() => {
-    let isMounted = true;
-    async function loadNotifications() {
-      if (!isAuthenticated) {
-        if (isMounted) setNotifications([]);
-        return;
-      }
-      try {
-        if (role === 'SUPPLIER') {
-          const res = await unifiedPoolsApi.alerts();
-          if (isMounted && res?.alerts) {
-            setNotifications(res.alerts);
-          }
-        } else {
-          // For buyer / admin, genuine notifications come from backend events; if none, array remains empty
-          if (isMounted) setNotifications([]);
-        }
-      } catch {
-        if (isMounted) setNotifications([]);
-      }
+  const loadNotifications = async () => {
+    if (!isAuthenticated) {
+      setNotifications([]);
+      setUnreadCount(0);
+      setNotificationsError('');
+      return;
     }
+    setNotificationsLoading(true);
+    setNotificationsError('');
+    try {
+      const res = await apiClient.get('/notifications', { params: { limit: 20, offset: 0 } });
+      const data = res?.data?.data || {};
+      const list = Array.isArray(data.notifications) ? data.notifications : [];
+      setNotifications(list);
+      setUnreadCount(Number(data.unreadCount ?? list.filter((n) => !n.is_read).length));
+    } catch (err) {
+      setNotificationsError(err.response?.data?.error?.message || 'Unable to load notifications.');
+    } finally {
+      setNotificationsLoading(false);
+    }
+  };
+
+  useEffect(() => {
     loadNotifications();
-  }, [isAuthenticated, role]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, user?.id]);
 
-  const unreadNotifications = notifications.filter(n => !readNotificationIds.has(n.id));
-  const unreadCount = unreadNotifications.length;
+  const markNotificationAsRead = async (notificationId) => {
+    try {
+      await apiClient.patch(`/notifications/${notificationId}/read`);
+      await loadNotifications();
+    } catch (err) {
+      setNotificationsError(err.response?.data?.error?.message || 'Unable to update notification.');
+    }
+  };
 
-  const markAllAsRead = () => {
-    setReadNotificationIds(new Set(notifications.map(n => n.id)));
+  const markAllAsRead = async () => {
+    try {
+      await apiClient.patch('/notifications/mark-all-read');
+      await loadNotifications();
+    } catch (err) {
+      setNotificationsError(err.response?.data?.error?.message || 'Unable to mark notifications as read.');
+    }
   };
 
   // Outside click listener: Close notifications dropdown when clicking outside
@@ -226,20 +244,29 @@ export const AppShell = ({ children }) => {
     ? [
         { label: 'Admin Console', path: '/admin', icon: ShieldCheck, active: path === '/admin' || path === '/admin/dashboard' },
         { label: 'Supplier Verification', path: '/admin/verifications', icon: Users, active: is('/admin/verifications') || is('/admin/suppliers') },
-        { label: 'Catalog Governance', path: '/admin/catalog', icon: Layers, active: is('/admin/catalog') },
+        { label: 'Subscriptions', path: '/admin/subscriptions', icon: Building2, active: is('/admin/subscriptions') },
+        { label: 'Escrow & Payouts', path: '/admin/escrow', icon: ShieldCheck, active: is('/admin/escrow') },
+        { label: 'Categories', path: '/admin/catalog/categories', icon: Tag, active: path === '/admin/catalog/categories' },
+        { label: 'Product Families', path: '/admin/catalog/families', icon: Layers, active: path === '/admin/catalog/families' },
+        { label: 'Catalog Requests', path: '/admin/catalog/requests', icon: ClipboardList, active: path === '/admin/catalog' || path === '/admin/catalog/requests' },
       ]
     : isSupplier
     ? [
         { label: 'Dashboard', path: '/supplier/dashboard', icon: Home, active: is('/supplier/dashboard') },
-        { label: 'Catalog', path: '/supplier/catalog', icon: Tag, active: is('/supplier/catalog') },
+        { label: 'My Catalog', path: '/supplier/catalog', icon: Package, active: location.pathname === '/supplier/catalog' },
+        { label: 'Add Product', path: '/supplier/catalog/new', icon: Plus, active: is('/supplier/catalog/new') },
+        { label: 'Price & Offers', path: '/supplier/offers', icon: Tag, active: is('/supplier/offers') },
         { label: 'Pool Management', path: '/supplier/pools', icon: Layers, active: is('/supplier/pools') },
+        { label: 'Orders & Fulfillment', path: '/orders', icon: Package, active: is('/orders') },
         { label: 'Sourcing Hub', path: '/procurement', icon: ClipboardList, active: is('/procurement') },
+        { label: 'Payouts & Earnings', path: '/supplier/payouts', icon: ShieldCheck, active: is('/supplier/payouts') },
         { label: 'Subscription', path: '/supplier/subscription', icon: Building2, active: is('/supplier/subscription') },
         { label: 'Business Profile', path: '/supplier/profile', icon: User, active: is('/supplier/profile') || is('/supplier/onboarding') },
       ]
     : [
         { label: 'Home', path: '/', icon: Home, active: path === '/' },
         { label: 'Explore Pools', path: '/pools', icon: Layers, active: is('/pools') },
+        { label: 'Suppliers', path: '/suppliers', icon: Building2, active: is('/suppliers') },
         ...(isAuthenticated
           ? [
               { label: 'Orders', path: '/orders', icon: ClipboardList, active: is('/orders') },
@@ -259,7 +286,7 @@ export const AppShell = ({ children }) => {
 
   return (
     <div
-      className={`${FLAGS.landingThemeAfterSignIn ? 'miljor-app-landing-theme ' : ''}min-h-screen flex flex-col md:flex-row transition-colors duration-200 overflow-x-hidden`}
+      className={`${FLAGS.landingThemeAfterSignIn ? 'miljor-app-landing-theme ' : ''}min-h-screen md:h-screen md:overflow-hidden flex flex-col md:flex-row transition-colors duration-200 overflow-x-clip`}
       style={FLAGS.landingThemeAfterSignIn ? undefined : { backgroundColor: 'var(--bg-page)' }}
     >
       {/* =========================================================================
@@ -408,7 +435,23 @@ export const AppShell = ({ children }) => {
                     )}
                   </div>
 
-                  {notifications.length === 0 ? (
+                  {notificationsLoading && notifications.length === 0 ? (
+                    <div className="py-6 px-3 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Loading notifications…
+                    </div>
+                  ) : notificationsError ? (
+                    <div className="py-4 px-3 text-center space-y-2">
+                      <p className="text-[11px] text-red-600 dark:text-red-400">{notificationsError}</p>
+                      <button
+                        type="button"
+                        onClick={loadNotifications}
+                        className="text-[10px] underline cursor-pointer"
+                        style={{ color: 'var(--brand-accent)' }}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : notifications.length === 0 ? (
                     <div className="py-6 px-3 flex flex-col items-center justify-center text-center">
                       <div
                         className="w-9 h-9 rounded-full flex items-center justify-center mb-2"
@@ -429,7 +472,7 @@ export const AppShell = ({ children }) => {
                   ) : (
                     <div className="space-y-2 text-xs max-h-60 overflow-y-auto">
                       {notifications.map((n) => {
-                        const isRead = readNotificationIds.has(n.id);
+                        const isRead = Boolean(n.is_read);
                         return (
                           <div
                             key={n.id}
@@ -439,20 +482,27 @@ export const AppShell = ({ children }) => {
                               borderColor: 'var(--border-subtle)',
                             }}
                           >
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2">
                               <p className="font-semibold text-[11px]" style={{ color: 'var(--text-primary)' }}>
-                                {n.title || n.type || 'Alert'}
+                                {n.title || n.event_type || 'Alert'}
                               </p>
                               {!isRead && (
-                                <span className="w-1.5 h-1.5 rounded-full bg-[var(--brand-accent)]" />
+                                <button
+                                  type="button"
+                                  onClick={() => markNotificationAsRead(n.id)}
+                                  className="text-[10px] shrink-0 underline cursor-pointer"
+                                  style={{ color: 'var(--brand-accent)' }}
+                                >
+                                  Mark read
+                                </button>
                               )}
                             </div>
                             <p className="text-[10px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                               {n.message}
                             </p>
-                            {n.source && (
+                            {n.event_type && (
                               <span className="text-[9px] text-stone-400 mt-1 block">
-                                {n.source.replace(/_/g, ' ')}
+                                {String(n.event_type).replace(/_/g, ' ')}
                               </span>
                             )}
                           </div>
@@ -480,7 +530,7 @@ export const AppShell = ({ children }) => {
           borderColor: isDark ? 'rgba(200, 178, 118, 0.18)' : 'rgba(122, 103, 76, 0.20)',
           willChange: 'width',
         }}
-        className={`hidden md:flex flex-col border-r transition-[width] duration-300 ease-in-out relative shrink-0 z-30 select-none overflow-hidden ${
+        className={`hidden md:flex md:h-full flex-col border-r transition-[width] duration-300 ease-in-out shrink-0 z-30 select-none overflow-hidden overscroll-contain ${
           collapsed ? 'w-18' : 'w-60 lg:w-64'
         }`}
       >
@@ -510,9 +560,9 @@ export const AppShell = ({ children }) => {
           </button>
         </div>
 
-        {/* Sidebar Content Area: Navigation & Integrated Appearance */}
-        <div className="flex-1 flex flex-col justify-between overflow-y-auto overflow-x-hidden">
-          <div className="p-3 space-y-4">
+        {/* Sidebar Content Area: Scrollable Navigation + Pinned Bottom Account Footer */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="miljor-no-scrollbar flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 space-y-4">
             {/* Primary Navigation List */}
             <nav className="space-y-1" aria-label="Sidebar Navigation">
               {navItems.map((item) => {
@@ -749,8 +799,8 @@ export const AppShell = ({ children }) => {
             </nav>
           </div>
 
-          {/* Account Section at Sidebar Bottom */}
-          <div className="p-3 border-t mt-auto" style={{ borderColor: 'var(--border-sidebar, var(--border-subtle))' }}>
+          {/* Account Section Pinned at Sidebar Bottom */}
+          <div className="shrink-0 p-3 border-t" style={{ borderColor: 'var(--border-sidebar, var(--border-subtle))' }}>
             {isAuthenticated ? (
               <div className="flex items-center justify-between gap-1">
                 <Link to="/profile" className="flex items-center px-2 py-1.5 rounded-xl transition hover:opacity-100 flex-1 truncate" title={user?.business_name || user?.full_name || 'User Profile'}>
@@ -814,7 +864,7 @@ export const AppShell = ({ children }) => {
           3. MAIN VIEWPORT CONTENT AREA
           ========================================================================= */}
       <div
-        className="miljor-main-canvas flex-1 flex flex-col min-w-0 pb-16 md:pb-0 overflow-y-auto overflow-x-hidden transition-colors duration-300"
+        className="miljor-main-canvas flex-1 flex flex-col min-w-0 md:h-full pb-16 md:pb-0 overflow-y-auto overflow-x-hidden overscroll-contain transition-colors duration-300"
         style={{ background: FLAGS.landingThemeAfterSignIn ? 'transparent' : 'var(--bg-dashboard)' }}
       >
         {/* Desktop Top Utility Bar (Search, Notifications, Interactive Account Dropdown) */}
@@ -933,7 +983,23 @@ export const AppShell = ({ children }) => {
                     )}
                   </div>
 
-                  {notifications.length === 0 ? (
+                  {notificationsLoading && notifications.length === 0 ? (
+                    <div className="py-6 px-3 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Loading notifications…
+                    </div>
+                  ) : notificationsError ? (
+                    <div className="py-4 px-3 text-center space-y-2">
+                      <p className="text-[11px] text-red-600 dark:text-red-400">{notificationsError}</p>
+                      <button
+                        type="button"
+                        onClick={loadNotifications}
+                        className="text-[10px] underline cursor-pointer"
+                        style={{ color: 'var(--brand-accent)' }}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : notifications.length === 0 ? (
                     <div className="py-6 px-3 flex flex-col items-center justify-center text-center">
                       <div
                         className="w-9 h-9 rounded-full flex items-center justify-center mb-2"
@@ -954,7 +1020,7 @@ export const AppShell = ({ children }) => {
                   ) : (
                     <div className="space-y-2 text-xs max-h-60 overflow-y-auto">
                       {notifications.map((n) => {
-                        const isRead = readNotificationIds.has(n.id);
+                        const isRead = Boolean(n.is_read);
                         return (
                           <div
                             key={n.id}
@@ -964,20 +1030,27 @@ export const AppShell = ({ children }) => {
                               borderColor: 'var(--border-subtle)',
                             }}
                           >
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2">
                               <p className="font-semibold text-[11px]" style={{ color: 'var(--text-primary)' }}>
-                                {n.title || n.type || 'Alert'}
+                                {n.title || n.event_type || 'Alert'}
                               </p>
                               {!isRead && (
-                                <span className="w-1.5 h-1.5 rounded-full bg-[var(--brand-accent)]" />
+                                <button
+                                  type="button"
+                                  onClick={() => markNotificationAsRead(n.id)}
+                                  className="text-[10px] shrink-0 underline cursor-pointer"
+                                  style={{ color: 'var(--brand-accent)' }}
+                                >
+                                  Mark read
+                                </button>
                               )}
                             </div>
                             <p className="text-[10px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                               {n.message}
                             </p>
-                            {n.source && (
+                            {n.event_type && (
                               <span className="text-[9px] text-stone-400 mt-1 block">
-                                {n.source.replace(/_/g, ' ')}
+                                {String(n.event_type).replace(/_/g, ' ')}
                               </span>
                             )}
                           </div>

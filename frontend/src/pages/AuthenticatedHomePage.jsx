@@ -213,9 +213,11 @@ export const AuthenticatedHomePage = () => {
                 className="landing-display mt-7 text-[clamp(2.75rem,5.1vw,5.1rem)] font-semibold leading-[1.07] tracking-[-0.055em]"
                 data-miljor-hero-fix="v4"
               >
-                Buy Better
+                <span className={typeof window !== 'undefined' && window.localStorage?.getItem('miljor_cta_shine') === 'off' ? '' : 'miljor-headline-base-shine'}>
+                  Buy Better
+                </span>
                 <span
-                  className="landing-display-gradient block"
+                  className={`landing-display-gradient block ${typeof window !== 'undefined' && window.localStorage?.getItem('miljor_cta_shine') === 'off' ? '' : 'miljor-headline-shine'}`}
                   style={{ color: 'var(--brand-accent)', lineHeight: 1.18, paddingBottom: '0.16em', overflow: 'visible' }}
                 >
                   Together

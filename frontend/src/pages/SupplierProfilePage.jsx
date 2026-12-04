@@ -11,6 +11,7 @@ import { Button } from '../components/ui/Button';
 import { Skeleton } from '../components/ui/Skeleton';
 import { SupplierVerificationBadge } from '../components/supplier/SupplierVerificationBadge';
 import { SupplierOnboardingWizard } from '../components/supplier/SupplierOnboardingWizard';
+import { SupplierBusinessProfileEditor } from '../components/supplier/SupplierBusinessProfileEditor';
 import SupplierDeliverySettingsForm from '../components/delivery/SupplierDeliverySettingsForm';
 import supplierApi from '../api/supplier';
 import {
@@ -161,7 +162,7 @@ export const SupplierProfilePage = () => {
 
   return (
     <AppShell title="Supplier Profile">
-      <div className="max-w-5xl mx-auto space-y-6">
+      <div className="miljor-fade-up max-w-5xl mx-auto space-y-6">
         {/* Profile Header */}
         <Card
           className="p-6 sm:p-7 bg-[var(--bg-card)] border-[var(--border-default)] rounded-3xl"
@@ -257,10 +258,17 @@ export const SupplierProfilePage = () => {
 
         {/* TAB 1: BUSINESS PROFILE */}
         {activeTab === 'onboarding' && (
-          <SupplierOnboardingWizard
-            initialProfile={profile}
-            onProfileUpdated={(updated) => setProfile(updated)}
-          />
+          isVerified || isPending ? (
+            <SupplierBusinessProfileEditor
+              initialProfile={profile}
+              onProfileUpdated={(updated) => setProfile(updated)}
+            />
+          ) : (
+            <SupplierOnboardingWizard
+              initialProfile={profile}
+              onProfileUpdated={(updated) => setProfile(updated)}
+            />
+          )
         )}
 
         {/* TAB 2: DELIVERY & HUBS */}

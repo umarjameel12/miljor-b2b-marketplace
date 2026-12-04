@@ -1,9 +1,11 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {Link} from 'react-router-dom';
 import {toast} from 'react-toastify';
-import {Clock,Package,ShoppingCart,Truck,Info,ShieldCheck} from 'lucide-react';
+import {Clock,ShoppingCart,Truck,ShieldCheck,X} from 'lucide-react';
 import {useAuth} from '../../context/AuthContext';
 import {CountdownTimer} from '../ui/CountdownTimer';
+import {UnifiedPoolCard} from './UnifiedPoolCard';
+import {getPoolImage} from '../../utils/poolImages';
 import unifiedPoolsApi from '../../api/unifiedPools';
 import apiClient from '../../api/client';
 
@@ -140,8 +142,24 @@ export function BuyerPoolCard({pool,serverTime,clusterId,onChange}){
         const result=await apiClient.post('/reservations',payload,
           {headers:{'X-Idempotency-Key':purchaseKey.current}});
         if(!result?.data?.success)throw Error('Unable to reserve quantity.');
+        const createdRes=result.data?.data?.reservation;
+        const depositAmt=result.data?.data?.deposit_amount;
         purchaseKey.current=null;purchaseIntent.current=null;setUncertainPurchase(false);
-        toast.success('Pool quantity reserved. Final tier and payment require separate buyer confirmation.');
+        if(result.data?.data?.deposit_required&&createdRes?.id){
+          try{
+            const depRes=await apiClient.post(`/reservations/${createdRes.id}/deposit/checkout`,{},{headers:{'X-Idempotency-Key':key('res-dep')}});
+            const depUrl=depRes?.data?.data?.checkout_url;
+            if(typeof depUrl==='string'&&/^https:\/\//i.test(depUrl)){
+              toast.success(`20% commitment deposit (Rs. ${Number(depositAmt||0).toLocaleString('en-PK')}) required. Opening Safepay…`);
+              window.location.assign(depUrl);
+              return;
+            }
+          }catch(depErr){
+            toast.info(`Reservation created. Pay your 20% deposit (Rs. ${Number(depositAmt||0).toLocaleString('en-PK')}) from Your Regular Pool Reservations below.`);
+          }
+        }else{
+          toast.success('Pool quantity reserved. Final tier and payment require separate buyer confirmation.');
+        }
         setOpen(false);onChange?.();
       }
     }catch(e){if(!e.response&&purchaseIntent.current)setUncertainPurchase(true);toast.error(errorMessage(e));}
@@ -166,119 +184,323 @@ export function BuyerPoolCard({pool,serverTime,clusterId,onChange}){
     (holdClockExpired && !['PAID','PAYMENT_PENDING'].includes(holdState?.status));
   const pending=holdState?.status==='PAYMENT_PENDING';
   const paid=holdState?.status==='PAID';
-  const ends=pool.pool_close_at;
-  return <article className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 space-y-3 flex flex-col" aria-label={pool.type+' supplier pool'}>
-    <div className="flex justify-between gap-2 items-center">
-      <span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${flash?'text-amber-600 bg-amber-500/10':'text-emerald-600 bg-emerald-500/10'}`}>Pool</span>
-      <span className="text-xs text-[var(--text-muted)]">{pool.code}</span>
-    </div>
-    <div>
-      <h3 className="font-semibold text-base">{pool.product_title||'Published Supplier SKU'}</h3>
-      <p className="text-xs text-[var(--text-muted)] mt-1">{pool.supplier_name? 'By '+pool.supplier_name:'Verified supplier'} · {pool.unit||'Supplier purchasing unit'}</p>
-    </div>
-    <div className="rounded-lg bg-[var(--bg-elevated)] p-3 space-y-1">
-      {flash?<><div className="text-lg font-bold">{fmt(pool.discounted_unit_price)} <span className="text-xs font-normal">/ {pool.unit}</span></div>
-        {pool.original_unit_price&&Number(pool.original_unit_price)>Number(pool.discounted_unit_price)&&
-          <p className="text-xs text-[var(--text-muted)]">Reference listing price when this offer was published: <s>{fmt(pool.original_unit_price)}</s></p>}
-        <p className="text-xs">Remaining: <b>{pool.remaining_stock} / {pool.total_stock} {pool.unit}</b></p>
-        <p className="text-xs">{pool.selling_mode==='WHOLE_LOT'?'Whole lot purchase only':
-          'Buyer limit: '+pool.min_quantity+'–'+pool.max_quantity_per_buyer+' '+pool.unit}</p>
-      </>:<><div className="text-lg font-bold">{fmt(pool.estimated_unit_price)} <span className="text-xs font-normal">/ {pool.unit} (estimated tier)</span></div>
-        <p className="text-xs">Pooled: <b>{pool.current_qty} / {pool.target_qty} {pool.unit}</b> · Minimum {pool.minimum_qty}</p>
-        {pool.additional_quantity_for_next_tier!=null&&Number(pool.additional_quantity_for_next_tier)>0&&
-          <p className="text-xs text-emerald-700 dark:text-emerald-400">{pool.additional_quantity_for_next_tier} {pool.unit} more towards next tier</p>}
-        <p className="text-xs text-[var(--text-muted)]">Final price requires the supplier offer and buyer commercial confirmation.</p>
-      </>}
-    </div>
-    <div className="text-xs flex items-center gap-2"><Clock size={14}/>
-      {ends?<CountdownTimer deadline={ends} serverTime={serverTime} compact label="Closes in"/>:
-        <span>Deadline unavailable</span>}
-    </div>
-    {flash?<div className="text-xs space-y-1">
-      <p><Info size={12} className="inline mr-1"/>Clearance: {pool.clearance_reason||'Reason not provided'}</p>
-      {pool.best_before_date&&<p>Best-before: {String(pool.best_before_date).slice(0,10)}</p>}
-      {pool.condition_notes&&<p>Condition: {pool.condition_notes}</p>}
-      <p>Delivery: Standard, Supplier Pickup or Express (when offered). The server previews and locks your actual delivery fee before payment.</p>
-    </div>:<p className="text-xs text-[var(--text-muted)]"><Truck size={13} className="inline mr-1"/>Delivery options: {pool.delivery_modes?.join(', ')||'Buyer eligibility to be verified'}.</p>}
-    <button type="button" onClick={openForBuyer} disabled={!pool.can_join}
-      className="mt-auto rounded-xl px-3 py-2.5 bg-[var(--brand-accent)] text-[#072a21] text-xs font-semibold disabled:opacity-50 flex items-center justify-center gap-2 shadow-xs hover:opacity-95 transition cursor-pointer">
-      <ShoppingCart size={14}/>{pool.can_join?(flash?'Reserve stock for checkout':'Join pool'):'Unavailable'}
-    </button>
-    {open&&<div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Confirm supplier pool purchase">
-      <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-5 max-w-md w-full space-y-4 max-h-[90vh] overflow-y-auto">
-        <h3 className="font-semibold text-lg">Pool participation</h3>
-        <p className="text-sm">{pool.product_title} · {pool.code}</p>
-        {!hold?<><label className="text-xs block space-y-1">Quantity ({pool.unit})
-          <input type="number" step={flash?'0.01':'0.0001'} min={flash?pool.min_quantity:pool.buyer_min_qty}
-            max={flash?pool.remaining_stock:undefined} disabled={flash&&pool.selling_mode==='WHOLE_LOT'}
-            value={quantity} onChange={e=>setQuantity(e.target.value)}
-            className="block w-full border rounded-xl p-3 border-[var(--border-subtle)] bg-[var(--bg-elevated)]" />
-        </label>
-          {flash&&<div className="space-y-2">
-            <label className="text-xs block space-y-1">Delivery option
-              <select value={deliveryMode} onChange={e=>{setDeliveryMode(e.target.value);setPickupPointId('');setPickupPoints([]);}}
-                className="block w-full border rounded-xl p-3 border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                <option value="STANDARD_CLUSTERED">Standard clustered doorstep</option>
-                <option value="PICKUP">Supplier pickup</option>
-                <option value="EXPRESS">Express delivery</option>
-              </select>
-            </label>
-            {deliveryMode==='PICKUP'
-              ?<label className="text-xs block space-y-1">Supplier pickup point
-                  <select value={pickupPointId} onChange={e=>setPickupPointId(e.target.value)}
-                    className="block w-full border rounded-xl p-3 border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                    <option value="">Choose active supplier pickup point</option>
-                    {pickupPoints.map(p=><option key={p.id} value={p.id}>{p.name} — {p.address}</option>)}
-                  </select>
-                </label>
-              :<label className="text-xs block space-y-1">Verified Lahore delivery address
-                  <select required disabled={loadingAddresses} value={selectedAddress} onChange={e=>setSelectedAddress(e.target.value)}
-                    className="block w-full border rounded-xl p-3 border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                    <option value="">Select verified address</option>
-                    {savedAddresses.map(a=><option value={a.id} key={a.id}>{a.society_area} · {a.full_address}</option>)}
-                  </select>
-                </label>}
-            {uncertainPurchase&&<p role="alert" className="text-xs text-amber-600">
-                A previous purchase/reservation request may already exist. Retry only the identical request, or check My Orders before another action.
-              </p>}
-              {loadingAddresses&&<p className="text-xs text-[var(--text-muted)]">Loading business delivery addresses…</p>}
-            {deliveryMode!=='PICKUP'&&!loadingAddresses&&savedAddresses.length===0&&<p className="text-xs text-amber-600">
-              No verified delivery address found. <Link className="underline" to="/profile">Save or verify a Lahore delivery address in your profile</Link>.
-            </p>}
-            {deliveryPreviewLoading&&<p className="text-xs text-[var(--text-muted)]">Checking supplier cluster delivery rate…</p>}
-            {deliveryPreviewError&&<p role="alert" className="text-xs text-amber-600">{deliveryPreviewError}</p>}
-            {deliveryPreview&&!deliveryPreviewLoading&&<p role="status" className="text-xs font-medium">Delivery fee ({deliveryPreview.mode}): {fmt(deliveryPreview.delivery_fee_pkr)} (preview; rechecked at stock hold).</p>}
-            {deliveryMode!=='PICKUP'&&savedAddresses.length>0&&<p className="text-xs text-[var(--text-muted)]">
-              Supplier coverage will be checked against the selected address's verified Lahore cluster before stock is held.
-            </p>}
-          </div>}
-          <p className="text-xs text-[var(--text-muted)]">{flash?
-            'A 15-minute stock hold starts when the backend accepts your request. Safepay payment is a separate explicit action.':
-            'Joining a pool does not guarantee final tier pricing or charge you; the supplier offer and payment are separate steps.'}</p>
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={()=>setOpen(false)} className="border rounded-lg px-3 py-2 text-xs">Back</button>
-            <button disabled={saving||(flash&&(!deliveryPreview||deliveryPreviewLoading||deliveryPreview.mode!==deliveryMode||(deliveryMode==='PICKUP'?Number(deliveryPreview.pickup_point_id)!==Number(pickupPointId):Number(deliveryPreview.address_id)!==Number(selectedAddress))))} type="button" onClick={submit} className="bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-lg px-4 py-2 text-xs shadow-xs hover:opacity-95 transition cursor-pointer disabled:opacity-50">
-              {saving?'Submitting…':flash?'Reserve for 15 minutes':'Confirm reservation'}
-            </button>
-          </div></>:
-          <div className="space-y-3">
-            <div className="text-sm flex gap-2 items-center"><ShieldCheck size={16} className="text-emerald-600"/>Order {hold.order_code||'#'+hold.order_id} · Hold #{hold.id}</div>
-            {holdState?.hold_expires_at||hold.hold_expires_at?
-              <CountdownTimer deadline={holdState?.hold_expires_at||hold.hold_expires_at} serverTime={serverTime} compact label="Pay within" onExpire={()=>{setHoldClockExpired(true);refreshHold();}}/>:
-              <p className="text-xs text-[var(--text-muted)]">Confirm the deadline from your payment status.</p>}
-            <p className="text-sm">Amount: {fmt(hold.total_amount)} (backend-verified total, if provided)</p>
-            {paid?<p className="text-emerald-600 text-sm">Payment verified.</p>:
-              pending?<p className="text-amber-600 text-xs">Awaiting authoritative Safepay verification; do not create a duplicate order.</p>:
-              holdExpired?<p className="text-amber-600 text-xs">Stock hold is no longer payable. Refresh order status or contact support.</p>:
-              <button disabled={saving} onClick={checkout} type="button" className="w-full bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-lg p-3 text-xs shadow-xs hover:opacity-95 transition cursor-pointer">
-                {saving?'Opening…':'Continue to Safepay'}
-              </button>}
-            <div className="flex justify-between text-xs"><button type="button" onClick={refreshHold} className="underline">Refresh hold status</button>
-              <button type="button" onClick={()=>{setOpen(false);onChange?.();}} className="underline">Close</button></div>
-          </div>}
-        {quoteNotice&&<p role="alert" className="text-xs text-amber-600">{quoteNotice}</p>}
-      </div>
-    </div>}
-  </article>;
+  const ends = pool.pool_close_at;
+  const priceVal = flash ? pool.discounted_unit_price : pool.estimated_unit_price;
+  const progressPct = flash
+    ? (Number(pool.total_stock) > 0
+      ? Math.round(((Number(pool.total_stock) - Number(pool.remaining_stock ?? 0)) / Number(pool.total_stock)) * 100)
+      : 0)
+    : (Number(pool.target_qty) > 0
+      ? Math.round((Number(pool.current_qty ?? 0) / Number(pool.target_qty)) * 100)
+      : 0);
+  const volumeText = flash
+    ? `${pool.remaining_stock ?? 0} / ${pool.total_stock ?? 0} ${pool.unit || ''} left`
+    : `${pool.current_qty ?? 0} / ${pool.target_qty ?? 0} ${pool.unit || ''} pledged`;
+
+  return (
+    <>
+      <UnifiedPoolCard
+        pool={pool}
+        title={pool.product_title || 'Published Supplier SKU'}
+        subtitle={pool.supplier_name ? `By ${pool.supplier_name}` : 'Verified supplier'}
+        poolType={pool.type || 'REGULAR'}
+        statusLabel={pool.can_join ? 'Live' : 'Unavailable'}
+        statusTone={pool.can_join ? 'live' : 'closed'}
+        priceLabel={priceVal != null ? `Rs. ${Number(priceVal).toLocaleString('en-PK')}` : 'Tiered'}
+        priceUnit={pool.unit || null}
+        progressPct={progressPct}
+        volumeText={volumeText}
+        deadline={ends}
+        serverTime={serverTime}
+        onClick={openForBuyer}
+        disabled={!pool.can_join}
+        footer={
+          <button
+            type="button"
+            onClick={openForBuyer}
+            disabled={!pool.can_join}
+            className="landing-gradient-cta w-full py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+          >
+            <ShoppingCart size={14} />
+            <span>{pool.can_join ? (flash ? 'Reserve Stock' : 'Join Pool') : 'Unavailable'}</span>
+          </button>
+        }
+      />
+
+      {open && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Pool details and participation">
+          <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)] max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
+            {/* Clean Detail Modal Header */}
+            <div className="p-5 border-b border-[var(--border-subtle)] flex items-start justify-between gap-4">
+              <div className="flex items-start gap-3.5 min-w-0">
+                <img
+                  src={getPoolImage(pool)}
+                  alt={pool.product_title || 'Pool'}
+                  className="w-16 h-16 rounded-xl object-cover shrink-0 border border-[var(--border-subtle)]"
+                />
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border miljor-badge-pending">
+                      {flash ? 'Flash Pool' : 'Regular Pool'}
+                    </span>
+                    <span className="text-[11px] font-mono text-[var(--text-muted)]">{pool.code}</span>
+                  </div>
+                  <h3 className="font-semibold text-base text-[var(--text-primary)] leading-snug">
+                    {pool.product_title || 'Published Supplier SKU'}
+                  </h3>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {pool.supplier_name ? `By ${pool.supplier_name}` : 'Verified supplier'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                aria-label="Close pool details"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-5">
+              {/* Clean Pool Terms Grid */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div>
+                    <span className="text-[11px] text-[var(--text-muted)] block">
+                      {flash ? 'Clearance Price' : 'Estimated Tier Price'}
+                    </span>
+                    <span className="text-lg font-semibold tabular-nums text-[var(--text-primary)]">
+                      {fmt(priceVal)} <span className="text-xs font-normal text-[var(--text-muted)]">/ {pool.unit}</span>
+                    </span>
+                    {flash && pool.original_unit_price && Number(pool.original_unit_price) > Number(pool.discounted_unit_price) && (
+                      <span className="ml-2 text-[11px] text-[var(--text-muted)]"><s>{fmt(pool.original_unit_price)}</s></span>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[11px] text-[var(--text-muted)] block">Closing</span>
+                    {ends ? <CountdownTimer deadline={ends} serverTime={serverTime} compact label="" /> : <span>Open</span>}
+                  </div>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-2.5 border-t border-[var(--border-subtle)] pt-3 text-xs">
+                  <div>
+                    <span className="text-[var(--text-muted)] block">{flash ? 'Stock Available' : 'Pool Progress'}</span>
+                    <span className="font-semibold text-[var(--text-primary)] tabular-nums">{volumeText}</span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--text-muted)] block">Order Limits</span>
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {flash
+                        ? (pool.selling_mode === 'WHOLE_LOT' ? 'Whole lot only' : `${pool.min_quantity}–${pool.max_quantity_per_buyer} ${pool.unit}`)
+                        : `Min ${pool.buyer_min_qty || pool.minimum_qty || 1} ${pool.unit}${Number(pool.purchase_increment) > 1 ? ` · Step ${pool.purchase_increment}` : ''}`}
+                    </span>
+                  </div>
+                  {(pool.brand || pool.variety || pool.quality_grade || pool.pack_size) && (
+                    <div className="sm:col-span-2">
+                      <span className="text-[var(--text-muted)] block">Specifications</span>
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {[
+                          pool.brand || (pool.is_unbranded ? 'Unbranded' : null),
+                          pool.variety,
+                          pool.quality_grade,
+                          pool.pack_size ? `${pool.pack_size}${pool.pack_unit || ''}` : null,
+                        ].filter(Boolean).join(' · ')}
+                      </span>
+                    </div>
+                  )}
+                  {!flash && (pool.tier1_price || pool.tier2_price) && (
+                    <div className="sm:col-span-2 flex flex-wrap gap-2 pt-0.5">
+                      {pool.tier1_price && (
+                        <span className="px-2.5 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] tabular-nums">
+                          Tier 1: {fmt(pool.tier1_price)} / {pool.unit}
+                        </span>
+                      )}
+                      {pool.tier2_price && (
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 tabular-nums">
+                          Tier 2: {fmt(pool.tier2_price)} / {pool.unit}
+                          {pool.tier2_min_qty ? ` (at ${pool.tier2_min_qty}+ ${pool.unit})` : ''}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {pool.promised_delivery_at && (
+                    <div className="sm:col-span-2">
+                      <span className="text-[var(--text-muted)] block">Promised Delivery</span>
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {new Date(pool.promised_delivery_at).toLocaleString('en-PK', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short' })}
+                      </span>
+                    </div>
+                  )}
+                  {flash ? (
+                    <>
+                      {pool.clearance_reason && (
+                        <div>
+                          <span className="text-[var(--text-muted)] block">Clearance Reason</span>
+                          <span className="font-medium text-[var(--text-primary)]">{pool.clearance_reason}</span>
+                        </div>
+                      )}
+                      {pool.best_before_date && (
+                        <div>
+                          <span className="text-[var(--text-muted)] block">Best Before</span>
+                          <span className="font-medium text-[var(--text-primary)]">{String(pool.best_before_date).slice(0, 10)}</span>
+                        </div>
+                      )}
+                      {pool.condition_notes && (
+                        <div className="sm:col-span-2">
+                          <span className="text-[var(--text-muted)] block">Condition</span>
+                          <span className="font-medium text-[var(--text-primary)]">{pool.condition_notes}</span>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="sm:col-span-2">
+                      <span className="text-[var(--text-muted)] block">Delivery Options</span>
+                      <span className="font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                        <Truck className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
+                        {pool.delivery_modes?.join(', ') || 'Verified at confirmation'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                {!flash && pool.additional_quantity_for_next_tier != null && Number(pool.additional_quantity_for_next_tier) > 0 && (
+                  <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                    {pool.additional_quantity_for_next_tier} {pool.unit} more to reach next tier
+                  </p>
+                )}
+              </div>
+
+              {!hold ? (
+                <div className="space-y-3.5">
+                  <label className="text-xs font-medium text-[var(--text-secondary)] block space-y-1">
+                    <span>Quantity ({pool.unit})</span>
+                    <input
+                      type="number"
+                      step={flash ? '0.01' : '0.0001'}
+                      min={flash ? pool.min_quantity : pool.buyer_min_qty}
+                      max={flash ? pool.remaining_stock : undefined}
+                      disabled={flash && pool.selling_mode === 'WHOLE_LOT'}
+                      value={quantity}
+                      onChange={e => setQuantity(e.target.value)}
+                      className="block w-full border rounded-xl p-2.5 border-[var(--border-subtle)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] tabular-nums"
+                    />
+                  </label>
+                  {flash && (
+                    <div className="space-y-2.5">
+                      <label className="text-xs font-medium text-[var(--text-secondary)] block space-y-1">
+                        <span>Delivery option</span>
+                        <select
+                          value={deliveryMode}
+                          onChange={e => { setDeliveryMode(e.target.value); setPickupPointId(''); setPickupPoints([]); }}
+                          className="block w-full border rounded-xl p-2.5 border-[var(--border-subtle)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
+                        >
+                          <option value="STANDARD_CLUSTERED">Standard clustered doorstep</option>
+                          <option value="PICKUP">Supplier pickup</option>
+                          <option value="EXPRESS">Express delivery</option>
+                        </select>
+                      </label>
+                      {deliveryMode === 'PICKUP' ? (
+                        <label className="text-xs font-medium text-[var(--text-secondary)] block space-y-1">
+                          <span>Supplier pickup point</span>
+                          <select
+                            value={pickupPointId}
+                            onChange={e => setPickupPointId(e.target.value)}
+                            className="block w-full border rounded-xl p-2.5 border-[var(--border-subtle)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
+                          >
+                            <option value="">Choose pickup point</option>
+                            {pickupPoints.map(p => <option key={p.id} value={p.id}>{p.name} — {p.address}</option>)}
+                          </select>
+                        </label>
+                      ) : (
+                        <label className="text-xs font-medium text-[var(--text-secondary)] block space-y-1">
+                          <span>Verified Lahore delivery address</span>
+                          <select
+                            required
+                            disabled={loadingAddresses}
+                            value={selectedAddress}
+                            onChange={e => setSelectedAddress(e.target.value)}
+                            className="block w-full border rounded-xl p-2.5 border-[var(--border-subtle)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
+                          >
+                            <option value="">Select verified address</option>
+                            {savedAddresses.map(a => <option value={a.id} key={a.id}>{a.society_area} · {a.full_address}</option>)}
+                          </select>
+                        </label>
+                      )}
+                      {uncertainPurchase && (
+                        <p role="alert" className="text-xs text-amber-600">
+                          A previous reservation may already exist. Check My Orders before retrying.
+                        </p>
+                      )}
+                      {loadingAddresses && <p className="text-xs text-[var(--text-muted)]">Loading delivery addresses…</p>}
+                      {deliveryMode !== 'PICKUP' && !loadingAddresses && savedAddresses.length === 0 && (
+                        <p className="text-xs text-amber-600">
+                          No verified Lahore address found. <Link className="underline" to="/profile">Verify an address in your profile</Link>.
+                        </p>
+                      )}
+                      {deliveryPreviewLoading && <p className="text-xs text-[var(--text-muted)]">Checking delivery rate…</p>}
+                      {deliveryPreviewError && <p role="alert" className="text-xs text-amber-600">{deliveryPreviewError}</p>}
+                      {deliveryPreview && !deliveryPreviewLoading && (
+                        <p role="status" className="text-xs font-medium text-[var(--text-primary)]">
+                          Delivery fee ({deliveryPreview.mode}): {fmt(deliveryPreview.delivery_fee_pkr)}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {flash
+                      ? 'Starts a 15-minute stock hold. Safepay payment is completed separately.'
+                      : 'Reserving does not charge you; final offer and payment require separate confirmation.'}
+                  </p>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button type="button" onClick={() => setOpen(false)} className="miljor-btn-outline rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer">
+                      Close
+                    </button>
+                    <button
+                      disabled={saving || (flash && (!deliveryPreview || deliveryPreviewLoading || deliveryPreview.mode !== deliveryMode || (deliveryMode === 'PICKUP' ? Number(deliveryPreview.pickup_point_id) !== Number(pickupPointId) : Number(deliveryPreview.address_id) !== Number(selectedAddress))))}
+                      type="button"
+                      onClick={submit}
+                      className="landing-gradient-cta rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {saving ? 'Submitting…' : flash ? 'Reserve for 15 Minutes' : 'Confirm Reservation'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="text-sm flex gap-2 items-center font-semibold text-[var(--text-primary)]">
+                    <ShieldCheck size={16} className="text-emerald-600" />
+                    Order {hold.order_code || '#' + hold.order_id} · Hold #{hold.id}
+                  </div>
+                  {holdState?.hold_expires_at || hold.hold_expires_at ? (
+                    <CountdownTimer deadline={holdState?.hold_expires_at || hold.hold_expires_at} serverTime={serverTime} compact label="Pay within" onExpire={() => { setHoldClockExpired(true); refreshHold(); }} />
+                  ) : (
+                    <p className="text-xs text-[var(--text-muted)]">Confirm the deadline from your payment status.</p>
+                  )}
+                  <p className="text-sm font-medium text-[var(--text-primary)]">Amount: {fmt(hold.total_amount)}</p>
+                  {paid ? (
+                    <p className="text-emerald-600 text-sm font-semibold">Payment verified.</p>
+                  ) : pending ? (
+                    <p className="text-amber-600 text-xs">Awaiting Safepay verification; do not create a duplicate order.</p>
+                  ) : holdExpired ? (
+                    <p className="text-amber-600 text-xs">Stock hold expired. Refresh order status or contact support.</p>
+                  ) : (
+                    <button disabled={saving} onClick={checkout} type="button" className="landing-gradient-cta w-full rounded-xl p-3 text-xs font-semibold cursor-pointer">
+                      {saving ? 'Opening…' : 'Continue to Safepay'}
+                    </button>
+                  )}
+                  <div className="flex justify-between gap-2 pt-1">
+                    <button type="button" onClick={refreshHold} className="miljor-btn-outline rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer">Refresh status</button>
+                    <button type="button" onClick={() => { setOpen(false); onChange?.(); }} className="miljor-btn-outline rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer">Close</button>
+                  </div>
+                </div>
+              )}
+              {quoteNotice && <p role="alert" className="text-xs text-amber-600">{quoteNotice}</p>}
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
 }
 export default BuyerPoolCard;

@@ -7,6 +7,7 @@ import {useAuth} from '../context/AuthContext';
 import {CountdownTimer} from '../components/ui/CountdownTimer';
 import unifiedPoolsApi from '../api/unifiedPools';
 import {SupplierPoolOperationsPanel} from '../components/supplier/SupplierPoolOperationsPanel';
+import {UnifiedPoolCard} from '../components/pools/UnifiedPoolCard';
 
 const localDate=(date)=>{
   const d=new Date(date);
@@ -163,6 +164,25 @@ export function SupplierPoolsPage(){
   const [uncertainDraft,setUncertainDraft]=useState(false);
 
   const [confirm,setConfirm]=useState(null);
+  const [viewingPool,setViewingPool]=useState(null);
+  const [decisionInfo,setDecisionInfo]=useState(null);
+  const [decisionLoading,setDecisionLoading]=useState(false);
+  const [showRejectBox,setShowRejectBox]=useState(false);
+  const [rejectReason,setRejectReason]=useState('CAPACITY_SHORTAGE');
+  const openDetails=useCallback(async(pool)=>{
+    setViewingPool(pool);
+    setDecisionInfo(null);
+    setShowRejectBox(false);
+    if(pool?.type==='REGULAR'&&pool?.status!=='DRAFT'){
+      setDecisionLoading(true);
+      try{
+        const res=await unifiedPoolsApi.getSupplierDecision(pool.id);
+        setDecisionInfo(res?.data||res||null);
+      }catch{
+        setDecisionInfo(null);
+      }finally{setDecisionLoading(false);}
+    }
+  },[]);
   const editRequest=params.get('edit');
   const creating=params.get('create')==='1'||Boolean(edit);
   const load=useCallback(async()=>{
@@ -311,17 +331,22 @@ export function SupplierPoolsPage(){
           delete regularPublishIntents.current[intentKey];
         }
         else await unifiedPoolsApi.publishFlash(pool.id);
+        toast.success(pool.type+' pool published');
+      }else if(action==='QUALIFY'){
+        const res=await unifiedPoolsApi.qualifyRegular(pool.id);
+        const qualStatus=res?.data?.qualification_status||res?.data?.status||'QUALIFIED';
+        toast.success(`Pool qualification completed (${qualStatus})`);
       }else{
         if(pool.type==='REGULAR')await unifiedPoolsApi.cancelRegular(pool.id);
         else await unifiedPoolsApi.cancelFlash(pool.id);
+        toast.success(pool.type+' pool cancelled');
       }
-      toast.success(pool.type+' pool '+(action==='PUBLISH'?'published':'cancelled'));
-      setConfirm(null);await load();
+      setConfirm(null);setViewingPool(null);await load();
     }catch(e){toast.error(e.response?.data?.error?.message||'Pool action was rejected by the authoritative backend.');}
     finally{setBusy(false);}
   };
   if(!isAuthenticated||user?.role!=='SUPPLIER')return <AppShell><div className="max-w-xl mx-auto p-8 space-y-3"><h1 className="text-xl font-bold">Supplier access required</h1><p className="text-sm text-[var(--text-muted)]">Only signed-in suppliers manage commercial pools.</p><Link to="/login" className="underline">Sign in</Link></div></AppShell>;
-  return <AppShell><div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
+  return <AppShell><div className="miljor-fade-up max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
     <header className="rounded-3xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 sm:p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
       <div className="space-y-1">
         <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)]">Wholesale Pool Studio</h1>
@@ -363,12 +388,7 @@ export function SupplierPoolsPage(){
               <b className="text-sm font-display" style={{ color: active ? 'var(--brand-accent)' : 'var(--text-primary)' }}>
                 {t==='REGULAR'?'Regular Pool':'Flash Pool'}
               </b>
-              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider border leading-none"
-                style={{
-                  borderColor: active ? 'var(--brand-accent)' : 'var(--border-subtle)',
-                  color: active ? 'var(--brand-accent)' : 'var(--text-muted)',
-                  backgroundColor: 'var(--bg-surface)',
-                }}>{t}</span>
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wider border leading-none miljor-badge-pending">{t}</span>
             </div>
             <p className="text-xs mt-1.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               {t==='REGULAR'?'Demand aggregation with volume-based Tier 1 & Tier 2 pricing':'Ready-stock clearance discount with instant Safepay hold'}
@@ -563,31 +583,154 @@ export function SupplierPoolsPage(){
       </div>
       {loading?<p className="text-sm text-[var(--text-muted)]">Loading supplier pools…</p>:rows.length===0?
         <div className="p-10 text-center rounded-3xl border border-[var(--border-default)] bg-[var(--bg-surface)] space-y-2"><Package className="mx-auto text-[var(--brand-accent)]" size={28}/><p className="font-semibold text-[var(--text-primary)]">No matching pools</p><p className="text-xs text-[var(--text-secondary)]">Create a Regular or Flash pool from a published supplier listing.</p></div>:
-      <div className="grid sm:grid-cols-2 gap-4">{rows.map(pool=><article key={pool.type+'-'+pool.id} className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 space-y-3.5 transition-all hover:border-[var(--brand-accent)]/60" style={{boxShadow:'var(--shadow-card)'}}>
-        <div className="flex justify-between items-center gap-2">
-          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border border-[var(--border-default)] bg-[var(--bg-card)] text-[var(--brand-accent)]">{pool.type}</span>
-          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border ${pool.status==='ACTIVE'?'miljor-badge-verified':'miljor-badge-provisional'}`}>{pool.status}</span>
-        </div>
-        <div>
-          <div className="font-display font-bold text-base text-[var(--text-primary)]">{pool.product_title||pool.code||'Supplier SKU'}</div>
-          <p className="text-xs text-[var(--text-secondary)] mt-1 tabular-nums">{pool.code} · {pool.type==='REGULAR'?
-            `${pool.quantity_current||0} / ${pool.quantity_target||0} ${pool.unit||''} committed`:
-            `${pool.quantity_available??0} / ${pool.quantity_target||0} ${pool.unit||''} available`}</p>
-        </div>
-        <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]"><Clock size={14} className="shrink-0 text-[var(--brand-accent)]"/>{pool.status==='DRAFT'&&pool.type==='FLASH'?
-          'Flash duration starts on publication':pool.expires_at?
-          <CountdownTimer deadline={pool.expires_at} serverTime={data.server_time} compact label="Closes in"/>:
-          'No deadline'}</div>
-        <div className="flex flex-wrap gap-2 pt-1 border-t border-[var(--border-subtle)]">
-          {pool.can_edit&&<button onClick={()=>openEdit(pool)} className="miljor-btn-primary rounded-xl px-3.5 py-1.5 text-xs font-semibold cursor-pointer">Edit Draft</button>}
-          {pool.can_publish&&<button onClick={()=>setConfirm({pool,action:'PUBLISH'})} className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold px-3.5 py-1.5 rounded-xl text-xs inline-flex gap-1.5 items-center leading-none whitespace-nowrap shadow-xs cursor-pointer hover:opacity-95"><Lock size={12} className="shrink-0"/><span>Review &amp; Publish</span></button>}
-          {['DRAFT','ACTIVE'].includes(pool.status)&&<button onClick={()=>setConfirm({pool,action:'CANCEL'})} className="border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer hover:bg-rose-500/10">Cancel</button>}
-        </div>
-      </article>)}</div>}
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">{rows.map(pool=>{
+        const target = Number(pool.quantity_target || 0);
+        const current = pool.type === 'REGULAR'
+          ? Number(pool.quantity_current || 0)
+          : Math.max(0, target - Number(pool.quantity_available ?? 0));
+        const pct = target > 0 ? Math.round((current / target) * 100) : 0;
+        const priceVal = pool.tier1_price || pool.discounted_unit_price || pool.base_unit_price;
+        return (
+          <UnifiedPoolCard
+            key={pool.type+'-'+pool.id}
+            pool={pool}
+            title={pool.product_title||pool.code||'Supplier SKU'}
+            subtitle={pool.code}
+            poolType={pool.type}
+            statusLabel={pool.status}
+            statusTone={pool.status==='ACTIVE'?'live':pool.status==='DRAFT'?'draft':'closed'}
+            priceLabel={priceVal != null ? `Rs. ${Number(priceVal).toLocaleString()}` : pool.type}
+            priceUnit={priceVal != null ? (pool.unit || null) : null}
+            progressPct={pct}
+            volumeText={pool.type==='REGULAR'
+              ? `${pool.quantity_current||0} / ${pool.quantity_target||0} ${pool.unit||''} committed`
+              : `${pool.quantity_available??0} / ${pool.quantity_target||0} ${pool.unit||''} available`}
+            deadline={pool.status==='DRAFT'&&pool.type==='FLASH'?null:pool.expires_at}
+            deadlineFallback={pool.status==='DRAFT'&&pool.type==='FLASH'?'Starts on publish':'No deadline'}
+            serverTime={data.server_time}
+            onClick={() => (pool.can_edit ? openEdit(pool) : openDetails(pool))}
+            footer={
+              <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                {pool.can_edit&&<button onClick={()=>openEdit(pool)} className="miljor-btn-outline rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer">Edit Draft</button>}
+                {!pool.can_edit&&<button onClick={()=>openDetails(pool)} className="miljor-btn-outline rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer">Details</button>}
+                {pool.can_publish&&<button onClick={()=>setConfirm({pool,action:'PUBLISH'})} className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold px-3 py-1.5 rounded-xl text-xs inline-flex gap-1.5 items-center leading-none whitespace-nowrap cursor-pointer"><Lock size={12} className="shrink-0"/><span>Publish</span></button>}
+                {pool.type==='REGULAR'&&['ACTIVE','TARGET_REACHED'].includes(pool.status)&&Number(pool.quantity_current||0)>0&&((pool.expires_at&&new Date(pool.expires_at).getTime()<=Date.now())||(Number(pool.quantity_target||0)>0&&Number(pool.quantity_current||0)>=Number(pool.quantity_target||0)))&&<button onClick={()=>setConfirm({pool,action:'QUALIFY'})} className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold px-3 py-1.5 rounded-xl text-xs inline-flex gap-1.5 items-center leading-none whitespace-nowrap cursor-pointer"><span>Qualify Pool</span></button>}
+                {pool.type==='REGULAR'&&pool.status==='AWAITING_SUPPLIER_CONFIRMATION'&&<button onClick={()=>openDetails(pool)} className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold px-3 py-1.5 rounded-xl text-xs inline-flex gap-1.5 items-center leading-none whitespace-nowrap cursor-pointer"><span>Confirm Offer</span></button>}
+                {pool.type==='REGULAR'&&['CONFIRMED','SUPPLIER_CONFIRMED'].includes(pool.status)&&<Link to="/orders" className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold px-3 py-1.5 rounded-xl text-xs inline-flex gap-1.5 items-center leading-none whitespace-nowrap cursor-pointer"><span>Manage Orders &amp; Delivery</span></Link>}
+                {['DRAFT','ACTIVE'].includes(pool.status)&&<button onClick={()=>setConfirm({pool,action:'CANCEL'})} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 px-3 py-1.5 text-xs font-medium cursor-pointer transition-all">Cancel</button>}
+              </div>
+            }
+          />
+        );
+      })}</div>}
     </>}
+    {viewingPool&&<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4" role="dialog" aria-modal="true"><div className="max-w-md w-full rounded-2xl border border-[var(--border-subtle)] p-5 bg-[var(--bg-card)] space-y-4">
+      <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+        <div>
+          <span className="text-[11px] font-mono text-[var(--text-muted)]">{viewingPool.code}</span>
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">{viewingPool.product_title || 'Supplier Pool'}</h2>
+        </div>
+        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold border miljor-badge-pending">{viewingPool.type} · {viewingPool.status}</span>
+      </div>
+      <div className="grid grid-cols-2 gap-3 text-xs">
+        <div><span className="text-[var(--text-muted)] block">Target</span><span className="font-semibold tabular-nums text-[var(--text-primary)]">{viewingPool.quantity_target || 0} {viewingPool.unit || ''}</span></div>
+        <div><span className="text-[var(--text-muted)] block">{viewingPool.type === 'REGULAR' ? 'Committed' : 'Available'}</span><span className="font-semibold tabular-nums text-[var(--text-primary)]">{viewingPool.type === 'REGULAR' ? (viewingPool.quantity_current || 0) : (viewingPool.quantity_available ?? 0)} {viewingPool.unit || ''}</span></div>
+        {viewingPool.expires_at && <div className="col-span-2"><span className="text-[var(--text-muted)] block">Closes</span><span className="font-medium text-[var(--text-primary)]">{new Date(viewingPool.expires_at).toLocaleString('en-PK', { timeZone: 'Asia/Karachi' })}</span></div>}
+        {viewingPool.promised_delivery_at && <div className="col-span-2"><span className="text-[var(--text-muted)] block">Promised Delivery</span><span className="font-medium text-[var(--text-primary)]">{new Date(viewingPool.promised_delivery_at).toLocaleString('en-PK', { timeZone: 'Asia/Karachi' })}</span></div>}
+      </div>
+      {viewingPool.type==='REGULAR'&&viewingPool.status!=='DRAFT'&&(
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-2.5 text-xs">
+          {decisionLoading?<p className="text-[var(--text-muted)]">Loading commercial qualification status…</p>:
+          ['ACTIVE','TARGET_REACHED'].includes(viewingPool.status)?(
+            <div className="space-y-2">
+              {Number(viewingPool.quantity_current||0)<=0?(
+                <p className="text-[var(--text-secondary)]">Waiting for buyer reservations before this pool can be qualified.</p>
+              ):(viewingPool.expires_at&&new Date(viewingPool.expires_at).getTime()>Date.now()&&!(Number(viewingPool.quantity_target||0)>0&&Number(viewingPool.quantity_current||0)>=Number(viewingPool.quantity_target||0)))?(
+                <p className="text-[var(--text-secondary)]">
+                  Participation is open until <strong>{new Date(viewingPool.expires_at).toLocaleString('en-PK', { timeZone: 'Asia/Karachi' })}</strong>. Qualification unlocks once the target is reached or the cutoff time passes.
+                </p>
+              ):(
+                <>
+                  <p className="text-[var(--text-secondary)]">
+                    {Number(viewingPool.quantity_target||0)>0&&Number(viewingPool.quantity_current||0)>=Number(viewingPool.quantity_target||0)
+                      ?'Target reached! Run qualification now to lock the commercial snapshot and move to supplier confirmation.'
+                      :'Cutoff reached. Run qualification to lock the commercial snapshot and move to supplier confirmation.'}
+                  </p>
+                  <button type="button" disabled={busy} onClick={()=>setConfirm({pool:viewingPool,action:'QUALIFY'})}
+                    className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-xl px-3.5 py-2 text-xs cursor-pointer">
+                    Qualify Pool Now
+                  </button>
+                </>
+              )}
+            </div>
+          ):(decisionInfo?.qualification_snapshot||decisionInfo?.snapshot)?(()=>{
+            const snap=decisionInfo.qualification_snapshot||decisionInfo.snapshot;
+            return (
+            <div className="space-y-2">
+              <div className="flex flex-wrap justify-between gap-2">
+                <span className="font-semibold text-[var(--text-primary)]">Snapshot: {snap.snapshot_code}</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border miljor-badge-pending">{snap.qualification_status}</span>
+              </div>
+              <p className="text-[var(--text-secondary)] tabular-nums">
+                Eligible Qty: <strong>{snap.eligible_aggregate_qty}</strong> · Candidate Unit Price: <strong>Rs. {Number(snap.candidate_unit_price||0).toLocaleString('en-PK')}</strong>
+              </p>
+              {viewingPool.status==='AWAITING_SUPPLIER_CONFIRMATION'&&!showRejectBox&&(
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button type="button" disabled={busy} onClick={async()=>{
+                    setBusy(true);
+                    try{
+                      await unifiedPoolsApi.submitSupplierDecision(viewingPool.id,{
+                        decision:'ACCEPT',
+                        qualification_snapshot_id:snap.id
+                      });
+                      toast.success('Commercial offer confirmed. Buyers can now accept and pay.');
+                      setViewingPool(null);await load();
+                    }catch(e){toast.error(e.response?.data?.error?.message||'Could not submit supplier decision.');}
+                    finally{setBusy(false);}
+                  }} className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-xl px-3.5 py-2 text-xs cursor-pointer">
+                    {busy?'Confirming…':'Accept Commercial Offer'}
+                  </button>
+                  <button type="button" disabled={busy} onClick={()=>setShowRejectBox(true)}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 px-3 py-2 text-xs font-medium cursor-pointer">
+                    Reject Offer
+                  </button>
+                </div>
+              )}
+              {viewingPool.status==='AWAITING_SUPPLIER_CONFIRMATION'&&showRejectBox&&(
+                <div className="space-y-2 pt-1">
+                  <select value={rejectReason} onChange={e=>setRejectReason(e.target.value)} className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2 text-xs text-[var(--text-primary)]">
+                    {['CAPACITY_SHORTAGE','LOGISTICS_UNAVAILABLE','PRICING_UNVIABLE','FORCE_MAJEURE','OTHER'].map(c=><option key={c} value={c}>{c.replaceAll('_',' ')}</option>)}
+                  </select>
+                  <div className="flex gap-2">
+                    <button type="button" disabled={busy} onClick={async()=>{
+                      setBusy(true);
+                      try{
+                        await unifiedPoolsApi.submitSupplierDecision(viewingPool.id,{
+                          decision:'REJECT',
+                          qualification_snapshot_id:snap.id,
+                          rejection_reason_code:rejectReason
+                        });
+                        toast.success('Commercial offer rejected.');
+                        setViewingPool(null);await load();
+                      }catch(e){toast.error(e.response?.data?.error?.message||'Could not reject offer.');}
+                      finally{setBusy(false);}
+                    }} className="rounded-xl border border-rose-400/50 bg-rose-500/15 text-rose-600 dark:text-rose-400 px-3 py-1.5 text-xs font-semibold cursor-pointer">
+                      {busy?'Rejecting…':'Confirm Reject'}
+                    </button>
+                    <button type="button" onClick={()=>setShowRejectBox(false)} className="text-xs underline text-[var(--text-muted)] cursor-pointer">Back</button>
+                  </div>
+                </div>
+              )}
+            </div>
+            );
+          })():<p className="text-[var(--text-muted)]">Pool status: {viewingPool.status}</p>}
+        </div>
+      )}
+      <div className="flex justify-end"><button type="button" onClick={()=>setViewingPool(null)} className="miljor-btn-outline rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer">Close</button></div>
+    </div></div>}
     {confirm&&<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true"><div className="max-w-md w-full rounded-2xl p-5 bg-[var(--bg-card)] space-y-4">
-      <h2 className="text-lg font-bold">{confirm.action==='PUBLISH'?'Publish and lock commercial terms?':'Cancel this pool?'}</h2>
-      <p className="text-sm text-[var(--text-secondary)]">{confirm.pool.type} · {confirm.pool.code}. {confirm.action==='PUBLISH'?'The original B4/B5 engine will verify stock, subscription, ownership and deadlines before publishing.':'Cancellation may fail if buyers already have protected commitments.'}</p>
+      <h2 className="text-lg font-bold">{confirm.action==='PUBLISH'?'Publish and lock commercial terms?':confirm.action==='QUALIFY'?'Qualify this Regular Pool?':'Cancel this pool?'}</h2>
+      <p className="text-sm text-[var(--text-secondary)]">{confirm.pool.type} · {confirm.pool.code}. {confirm.action==='PUBLISH'?'The original B4/B5 engine will verify stock, subscription, ownership and deadlines before publishing.':confirm.action==='QUALIFY'?'This will evaluate eligible buyer reservations, lock the commercial snapshot, and move the pool to supplier confirmation.':'Cancellation may fail if buyers already have protected commitments.'}</p>
       <div className="flex justify-end gap-2"><button onClick={()=>setConfirm(null)} disabled={busy} className="miljor-btn-primary rounded-lg px-3 py-2 text-sm font-semibold cursor-pointer">Back</button><button onClick={runAction} disabled={busy} className="bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-lg px-4 py-2 text-sm cursor-pointer">{busy?'Working…':'Confirm '+confirm.action.toLowerCase()}</button></div>
     </div></div>}
   </div></AppShell>;

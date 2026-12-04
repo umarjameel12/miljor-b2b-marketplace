@@ -36,7 +36,8 @@ import {
   X,
   ChevronRight,
   ChevronDown,
-  Zap
+  Zap,
+  Trash2
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 
@@ -112,7 +113,7 @@ const supplierSkuDisplayTitle = (sku) => {
   return [product, quantity, sku.packaging_type].filter(Boolean).join(' — ');
 };
 
-export const SupplierCatalogPage = () => {
+export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
   const { user, isAuthenticated } = useAuth();
   const navigate = useNavigate();
 
@@ -139,10 +140,17 @@ export const SupplierCatalogPage = () => {
 
   const resolveTabParam = (rawTab) => {
     if (rawTab === 'browse' || rawTab === 'my-skus') return 'products';
-    return ['products', 'offers', 'pools', 'requests', 'archived'].includes(rawTab) ? rawTab : 'products';
+    if (rawTab === 'add') return 'add';
+    if (rawTab === 'offers') return 'offers';
+    if (rawTab === 'requests') return 'requests';
+    if (rawTab === 'archived') return 'archived';
+    if (initialSection === 'archive') return 'requests';
+    return ['products', 'add', 'offers', 'requests', 'archived'].includes(initialSection)
+      ? initialSection
+      : 'products';
   };
 
-  // Active view tab: 'products' | 'offers' | 'pools' | 'requests' | 'archived'
+  // Active view tab: 'products' | 'add' | 'offers' | 'requests' | 'archived'
   const [activeTab, setActiveTab] = useState(() => {
     const t = new URLSearchParams(window.location.search).get('tab');
     return resolveTabParam(t);
@@ -152,8 +160,10 @@ export const SupplierCatalogPage = () => {
     const t = new URLSearchParams(location.search).get('tab');
     if (t) {
       setActiveTab(resolveTabParam(t));
+    } else {
+      setActiveTab(initialSection === 'archive' ? 'requests' : initialSection);
     }
-  }, [location.search]);
+  }, [location.search, initialSection]);
 
   // Cascading Selection State
   const [selectedCategoryId, setSelectedCategoryId] = useState('');
@@ -194,6 +204,9 @@ export const SupplierCatalogPage = () => {
   const [confirmPublishSku, setConfirmPublishSku] = useState(null);
   const [confirmArchive, setConfirmArchive] = useState(null);
   const [archiveSubmitting, setArchiveSubmitting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const [poolChoiceListing, setPoolChoiceListing] = useState(null);
 
   // Modal 1: Publish / Edit Commercial Offer against an Approved Variant or Published Supplier SKU
   const [offerModalVariant, setOfferModalVariant] = useState(null);
@@ -479,8 +492,11 @@ export const SupplierCatalogPage = () => {
   };
 
   const openAddProductWizard = (preselectedFamilyId = '') => {
-    const defaultFamilyId = preselectedFamilyId
-      ? String(preselectedFamilyId)
+    const resolvedPreselect = preselectedFamilyId && typeof preselectedFamilyId === 'object'
+      ? preselectedFamilyId.id
+      : preselectedFamilyId;
+    const defaultFamilyId = resolvedPreselect
+      ? String(resolvedPreselect)
       : (selectedFamilyId || (families[0]?.id ? String(families[0].id) : ''));
     const fam = families.find((f) => String(f.id) === defaultFamilyId);
     const allowedUnits = Array.isArray(fam?.allowed_pack_units) && fam.allowed_pack_units.length > 0
@@ -509,7 +525,7 @@ export const SupplierCatalogPage = () => {
     setWizardFamilySearch('');
     setWizardCategoryFilter('ALL');
     setWizardCreatedSku(null);
-    setWizardStep(preselectedFamilyId ? 2 : 1);
+    setWizardStep(resolvedPreselect ? 2 : 1);
     setWizardOpen(true);
   };
 
@@ -685,6 +701,32 @@ export const SupplierCatalogPage = () => {
       if (ok) setConfirmArchive(null);
     } finally {
       setArchiveSubmitting(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDelete || deleteSubmitting) return;
+    setDeleteSubmitting(true);
+    try {
+      if (confirmDelete.kind === 'product') {
+        await catalogApi.deleteSupplierProduct(confirmDelete.id);
+        toast.success('Draft product deleted.');
+      } else if (confirmDelete.kind === 'sku') {
+        await catalogApi.deleteSupplierSku(confirmDelete.id);
+        toast.success('Draft pack size deleted.');
+      } else if (confirmDelete.kind === 'request') {
+        await catalogApi.deleteCatalogRequest(confirmDelete.id);
+        toast.success('Catalog request deleted.');
+      } else if (confirmDelete.kind === 'listing') {
+        await catalogApi.deleteSupplierListing(confirmDelete.id);
+        toast.success('Offer deleted.');
+      }
+      setConfirmDelete(null);
+      await loadPortalData();
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || 'Could not delete item.');
+    } finally {
+      setDeleteSubmitting(false);
     }
   };
 
@@ -1137,13 +1179,25 @@ export const SupplierCatalogPage = () => {
   const maxAllowedFamilies = familyEntitlements?.max_allowed_families ?? (profile?.subscription_plan === 'BUSINESS' ? 25 : profile?.subscription_plan === 'GROWTH' ? 13 : 4);
   const familyQuotaPct = maxAllowedFamilies > 0 ? Math.min(100, Math.round((activeFamiliesCount / maxAllowedFamilies) * 100)) : 0;
 
+  const pageHeading = initialSection === 'add'
+    ? 'Add Product'
+    : initialSection === 'offers'
+    ? 'Price & Offers'
+    : 'My Business Catalog';
+
+  const pageSubtitle = initialSection === 'add'
+    ? 'Add a new product and pack size, browse approved families, or request a missing family'
+    : initialSection === 'offers'
+    ? 'Set wholesale prices and stock on your published pack sizes and manage active offers'
+    : 'Manage your active products, pack sizes, and archived items';
+
   return (
-    <AppShell title="My Business Catalog">
-      <div className="max-w-6xl mx-auto space-y-6">
-        {/* Top Header Banner */}
-        <Card className="p-5 sm:p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl">
-          <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5">
-            <div className="space-y-2">
+    <AppShell title={pageHeading}>
+      <div className="miljor-fade-up max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {/* Top Header Banner — Calm, Minimal Editorial Layout */}
+        <Card className="p-5 sm:p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2.5">
                 <Link
                   to="/supplier/profile"
@@ -1157,78 +1211,87 @@ export const SupplierCatalogPage = () => {
                   level={profile?.verification_level}
                   size="sm"
                 />
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                  {profile?.subscription_plan || 'STARTER'} Plan
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                  {profile?.subscription_plan === 'BUSINESS' ? 'Business' : profile?.subscription_plan === 'GROWTH' ? 'Growth' : 'Starter'}
                 </span>
               </div>
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)]">
-                My Business Catalog
+              <h1 className="font-display text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+                {pageHeading}
               </h1>
-              <p className="text-xs sm:text-sm text-[var(--text-secondary)] max-w-2xl">
-                Add your wholesale products and pack sizes, set live prices and stock, and launch buying pools for Lahore buyers.
+              <p className="text-xs text-[var(--text-secondary)]">
+                {pageSubtitle}
               </p>
             </div>
 
-            {/* Quota Progress, Counts & Primary Actions */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full lg:w-auto">
-              <div className="px-4 py-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] min-w-[210px] space-y-1.5">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-[10px] font-semibold text-[var(--text-muted)] uppercase tracking-wider">
-                    Product Family Quota
-                  </span>
-                  <span className="text-xs font-bold tabular-nums text-[var(--text-primary)]">
-                    {activeFamiliesCount} / {maxAllowedFamilies}
-                  </span>
-                </div>
-                <div className="w-full h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      familyQuotaPct >= 90 ? 'bg-amber-500' : 'bg-[var(--brand-accent)]'
-                    }`}
-                    style={{ width: `${familyQuotaPct}%` }}
-                  />
-                </div>
-                <p className="text-[10px] text-[var(--text-muted)] leading-snug">
-                  Counts active product families, not individual pack sizes.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2.5">
-                <div className="px-3.5 py-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-center min-w-[74px]">
-                  <span className="text-[10px] text-[var(--text-muted)] block uppercase tracking-wider">Products</span>
-                  <span className="text-sm font-bold tabular-nums text-[var(--text-primary)]">
-                    {mySupplierProducts.length}
-                  </span>
-                </div>
-                <div className="px-3.5 py-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-center min-w-[74px]">
-                  <span className="text-[10px] text-[var(--text-muted)] block uppercase tracking-wider">Packs</span>
-                  <span className="text-sm font-bold tabular-nums text-[var(--text-primary)]">
-                    {mySupplierSkus.length}
-                  </span>
-                </div>
+            <div className="flex items-center gap-2 self-start sm:self-center">
+              <button
+                type="button"
+                onClick={loadPortalData}
+                className="miljor-btn-outline h-10 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 leading-none whitespace-nowrap cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                <span>Refresh</span>
+              </button>
+              {initialSection === 'offers' && (
                 <Button
                   size="sm"
                   icon={Plus}
-                  onClick={() => openAddProductWizard()}
-                  className="text-xs whitespace-nowrap shrink-0 h-10 px-4"
+                  onClick={() => navigate('/supplier/catalog/new')}
+                  className="rounded-xl text-xs whitespace-nowrap shrink-0 h-10 px-4"
                 >
                   Add Product
                 </Button>
+              )}
+            </div>
+          </div>
+
+          <div className="border-t border-[var(--border-subtle)] pt-3.5 flex flex-wrap items-center justify-between gap-4 text-xs">
+            <div className="flex items-center gap-3 min-w-[220px]">
+              <span className="text-[var(--text-muted)] font-medium">Family quota</span>
+              <div className="w-24 h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    familyQuotaPct >= 90 ? 'bg-amber-500' : 'bg-[var(--brand-accent)]'
+                  }`}
+                  style={{ width: `${familyQuotaPct}%` }}
+                />
+              </div>
+              <span className="font-semibold tabular-nums text-[var(--text-primary)]">
+                {activeFamiliesCount} / {maxAllowedFamilies}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-5">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[var(--text-muted)]">Products</span>
+                <span className="font-semibold tabular-nums text-[var(--text-primary)]">{mySupplierProducts.length}</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[var(--text-muted)]">Packs</span>
+                <span className="font-semibold tabular-nums text-[var(--text-primary)]">{mySupplierSkus.length}</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[var(--text-muted)]">Offers</span>
+                <span className="font-semibold tabular-nums text-[var(--text-primary)]">{myListings.length}</span>
               </div>
             </div>
           </div>
         </Card>
 
-        {/* Navigation Tabs (5 Intuitive Sections) */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {[
-              { id: 'products', icon: Package, label: 'My Products', count: mySupplierProducts.length },
-              { id: 'offers', icon: Tag, label: 'My Offers', count: myListings.length },
-              { id: 'pools', icon: Truck, label: 'My Pools', count: myPools.length },
-              { id: 'requests', icon: FileText, label: 'Requests', count: myRequests.length },
-              { id: 'archived', icon: Archive, label: 'Archived', count: totalArchivedCount },
-            ].map((tab) => {
+        {/* Sub-toggle: Active vs Archived inside My Catalog; Add Product / Browse Catalog / Family Requests inside Add Product */}
+        {(initialSection === 'products' || initialSection === 'add') && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
+            {(initialSection === 'products'
+              ? [
+                  { id: 'products', icon: Package, label: 'Active Catalog', count: mySupplierProducts.filter((p) => p.status !== 'ARCHIVED').length },
+                  { id: 'browse', icon: Layers, label: 'Browse Catalog', count: families.length },
+                  { id: 'archived', icon: Archive, label: 'Archived', count: totalArchivedCount },
+                ]
+              : [
+                  { id: 'add', icon: Plus, label: 'Add Product', count: null },
+                  { id: 'requests', icon: FileText, label: 'Family Requests', count: myRequests.length },
+                ]
+            ).map((tab) => {
               const IconComp = tab.icon;
               const isActive = activeTab === tab.id;
               return (
@@ -1244,92 +1307,549 @@ export const SupplierCatalogPage = () => {
                 >
                   <IconComp className="w-3.5 h-3.5 shrink-0" />
                   <span>{tab.label}</span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums leading-none ${
-                      isActive
-                        ? 'bg-black/15 text-[var(--text-on-champagne)]'
-                        : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
-                    }`}
-                  >
-                    {tab.count}
-                  </span>
+                  {tab.count !== null && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums leading-none ${
+                        isActive
+                          ? 'bg-black/15 text-[var(--text-on-champagne)]'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
+        )}
 
-          <button
-            type="button"
-            onClick={loadPortalData}
-            className="miljor-btn-primary h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 leading-none whitespace-nowrap cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-            <span>Refresh</span>
-          </button>
-        </div>
+        {/* TAB CONTENT WITH SMOOTH TRANSITION */}
+        <div key={activeTab} className="miljor-tab-panel">
+        {activeTab === 'add' && (
+          <Card className="p-5 sm:p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
+              <div>
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--brand-accent)]">
+                  Step {Math.min(wizardStep, 4)} of 4
+                </span>
+                <h2 className="text-base sm:text-lg font-semibold text-[var(--text-primary)]">
+                  {wizardStep === 1 && 'Choose Category & Product Family'}
+                  {wizardStep === 2 && 'Enter Product Details'}
+                  {wizardStep === 3 && 'Define Pack Size'}
+                  {wizardStep === 4 && 'Review & Publish'}
+                  {wizardStep === 5 && 'Product Published'}
+                </h2>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  icon={Package}
+                  onClick={() => openCreateSupplierProductModal()}
+                  className="rounded-xl text-xs whitespace-nowrap"
+                >
+                  Save Quick Draft
+                </Button>
+              </div>
+            </div>
 
-        {/* TAB 1: MY PRODUCTS (Primary Supplier Workspace + Integrated Approved Catalog Discovery) */}
+            {wizardStep <= 4 && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {[
+                  { num: 1, label: 'Category & Family' },
+                  { num: 2, label: 'Product Details' },
+                  { num: 3, label: 'Pack Size' },
+                  { num: 4, label: 'Review' }
+                ].map((s) => (
+                  <button
+                    key={s.num}
+                    type="button"
+                    onClick={() => { if (s.num < wizardStep) setWizardStep(s.num); }}
+                    className={`px-3 py-2 rounded-xl border text-xs font-semibold text-center transition-all ${
+                      wizardStep === s.num
+                        ? 'bg-[var(--brand-accent)] text-[var(--text-on-champagne)] border-[var(--brand-accent)]'
+                        : wizardStep > s.num
+                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 cursor-pointer'
+                        : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-subtle)] cursor-default'
+                    }`}
+                  >
+                    {s.num}. {s.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {wizardStep === 1 && (() => {
+              const activeFamIds = new Set(mySupplierProducts.filter((p) => p.status !== 'ARCHIVED').map((p) => Number(p.family_id)));
+              const matchingFamilies = families.filter((f) => {
+                const catOk = wizardCategoryFilter === 'ALL' || String(f.category_id) === String(wizardCategoryFilter);
+                const q = wizardFamilySearch.trim().toLowerCase();
+                const searchOk = !q || (f.name || '').toLowerCase().includes(q) || (f.category_name || '').toLowerCase().includes(q);
+                return catOk && searchOk;
+              });
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={wizardFamilySearch}
+                        onChange={(e) => setWizardFamilySearch(e.target.value)}
+                        placeholder="Search family (e.g., Basmati Rice, Atta, Sugar)..."
+                        className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <select
+                      value={wizardCategoryFilter}
+                      onChange={(e) => setWizardCategoryFilter(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                    >
+                      <option value="ALL">All Categories ({categories.length})</option>
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {matchingFamilies.length === 0 ? (
+                    <div className="p-6 rounded-xl bg-[var(--bg-elevated)] border border-dashed border-[var(--border-subtle)] text-center space-y-2">
+                      <p className="text-xs font-semibold text-[var(--text-primary)]">No matching family found</p>
+                      <Button size="sm" variant="outline" className="rounded-xl" onClick={() => setActiveTab('requests')}>
+                        Request New Family
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1">
+                      {matchingFamilies.map((fam) => {
+                        const isSelected = String(wizardProductForm.family_id) === String(fam.id);
+                        const alreadyUsed = activeFamIds.has(Number(fam.id));
+                        return (
+                          <button
+                            key={fam.id}
+                            type="button"
+                            onClick={() => {
+                              const allowedUnits = Array.isArray(fam.allowed_pack_units) && fam.allowed_pack_units.length > 0 ? fam.allowed_pack_units : ['kg'];
+                              setWizardProductForm({ ...wizardProductForm, family_id: String(fam.id) });
+                              setWizardSkuForm((prev) => ({
+                                ...prev,
+                                pack_unit: allowedUnits.includes(prev.pack_unit) ? prev.pack_unit : allowedUnits[0]
+                              }));
+                            }}
+                            className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer space-y-1 ${
+                              isSelected
+                                ? 'bg-[var(--brand-accent)]/15 border-[var(--brand-accent)] text-[var(--text-primary)] ring-1 ring-[var(--brand-accent)]/40'
+                                : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--brand-accent)]/50'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold truncate">{fam.name}</span>
+                              {alreadyUsed && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
+                                  In Catalog
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)] truncate">
+                              {fam.category_name} · {(fam.allowed_pack_units || ['kg']).join(', ')}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--border-subtle)]">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('requests')}
+                      className="text-xs font-semibold text-[var(--brand-accent)] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Can&apos;t find your family? Request one
+                    </button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="rounded-xl"
+                      disabled={!wizardProductForm.family_id}
+                      onClick={() => setWizardStep(2)}
+                    >
+                      Next: Product Details
+                    </Button>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {wizardStep === 2 && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Variety / Product Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={wizardProductForm.variety}
+                      onChange={(e) => setWizardProductForm({ ...wizardProductForm, variety: e.target.value })}
+                      placeholder="e.g., 1121 Kainat Steam, Fine Chakki Atta"
+                      className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Brand / Mill Name (Optional)</label>
+                    <input
+                      type="text"
+                      disabled={wizardProductForm.is_unbranded}
+                      value={wizardProductForm.brand}
+                      onChange={(e) => setWizardProductForm({ ...wizardProductForm, brand: e.target.value })}
+                      placeholder={wizardProductForm.is_unbranded ? 'Unbranded / Mill-Direct' : 'e.g., Guard, Sufi'}
+                      className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={wizardProductForm.is_unbranded}
+                    onChange={(e) => setWizardProductForm({ ...wizardProductForm, is_unbranded: e.target.checked, brand: e.target.checked ? '' : wizardProductForm.brand })}
+                  />
+                  <span>Unbranded / Mill-Direct Commodity</span>
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Quality Grade (Optional)</label>
+                    <input
+                      type="text"
+                      value={wizardProductForm.quality_grade}
+                      onChange={(e) => setWizardProductForm({ ...wizardProductForm, quality_grade: e.target.value })}
+                      placeholder="e.g., Grade A, Export Quality"
+                      className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Processing Method (Optional)</label>
+                    <input
+                      type="text"
+                      value={wizardProductForm.processing_method}
+                      onChange={(e) => setWizardProductForm({ ...wizardProductForm, processing_method: e.target.value })}
+                      placeholder="e.g., Steam, Sortexed, Double Refined"
+                      className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
+                  <Button type="button" variant="outline" size="sm" className="rounded-xl" onClick={() => setWizardStep(1)}>
+                    Back
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="rounded-xl"
+                    disabled={!wizardProductForm.variety.trim()}
+                    onClick={() => setWizardStep(3)}
+                  >
+                    Next: Pack Size
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {wizardStep === 3 && (() => {
+              const chosenFamily = families.find((f) => String(f.id) === String(wizardProductForm.family_id));
+              const allowedUnits = Array.isArray(chosenFamily?.allowed_pack_units) && chosenFamily.allowed_pack_units.length > 0
+                ? chosenFamily.allowed_pack_units
+                : ['kg', 'g', 'L', 'mL'];
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Packaging Type *</label>
+                      <input
+                        type="text"
+                        required
+                        value={wizardSkuForm.packaging_type}
+                        onChange={(e) => setWizardSkuForm({ ...wizardSkuForm, packaging_type: e.target.value })}
+                        placeholder="e.g., PP Woven Bag, Jute Sack, Tin, Carton"
+                        className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Pack Size *</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        required
+                        value={wizardSkuForm.pack_size}
+                        onChange={(e) => setWizardSkuForm({ ...wizardSkuForm, pack_size: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Unit *</label>
+                      <select
+                        value={wizardSkuForm.pack_unit}
+                        onChange={(e) => setWizardSkuForm({ ...wizardSkuForm, pack_unit: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                      >
+                        {allowedUnits.map((u) => (
+                          <option key={u} value={u}>{u}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="max-w-xs">
+                    <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Sold Per *</label>
+                    <input
+                      type="text"
+                      required
+                      value={wizardSkuForm.purchasing_unit}
+                      onChange={(e) => setWizardSkuForm({ ...wizardSkuForm, purchasing_unit: e.target.value })}
+                      placeholder="e.g., bag, tin, carton"
+                      className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
+                    <Button type="button" variant="outline" size="sm" className="rounded-xl" onClick={() => setWizardStep(2)}>
+                      Back
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="rounded-xl"
+                      disabled={!wizardSkuForm.packaging_type.trim() || !wizardSkuForm.pack_size || !wizardSkuForm.purchasing_unit.trim()}
+                      onClick={() => setWizardStep(4)}
+                    >
+                      Next: Review
+                    </Button>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {wizardStep === 4 && (() => {
+              const chosenFamily = families.find((f) => String(f.id) === String(wizardProductForm.family_id));
+              return (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-2 text-xs">
+                    <div><strong>Family:</strong> {chosenFamily?.category_name} → {chosenFamily?.name}</div>
+                    <div><strong>Variety:</strong> {wizardProductForm.variety}</div>
+                    <div><strong>Brand:</strong> {wizardProductForm.is_unbranded || !wizardProductForm.brand ? 'Unbranded / Mill-Direct' : wizardProductForm.brand}</div>
+                    {wizardProductForm.quality_grade && <div><strong>Grade:</strong> {wizardProductForm.quality_grade}</div>}
+                    <div><strong>Pack Size:</strong> {wizardSkuForm.pack_size} {wizardSkuForm.pack_unit} {wizardSkuForm.purchasing_unit} ({wizardSkuForm.packaging_type})</div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
+                    <Button type="button" variant="outline" size="sm" className="rounded-xl" disabled={wizardSubmitting} onClick={() => setWizardStep(3)}>
+                      Back
+                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button type="button" variant="outline" size="sm" className="rounded-xl" disabled={wizardSubmitting} onClick={() => handleWizardSubmit(false)}>
+                        {wizardSubmitting ? 'Saving...' : 'Save as Draft'}
+                      </Button>
+                      <Button type="button" size="sm" className="rounded-xl" disabled={wizardSubmitting} onClick={() => handleWizardSubmit(true)}>
+                        {wizardSubmitting ? 'Publishing...' : 'Publish & Lock Pack'}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {wizardStep === 5 && (
+              <div className="space-y-4 text-center py-4">
+                <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
+                <div className="space-y-1">
+                  <h3 className="text-base font-bold text-[var(--text-primary)]">
+                    {wizardCreatedSku?.lifecycle_status === 'PUBLISHED' || wizardCreatedSku?.status === 'PUBLISHED'
+                      ? 'Product & Pack Published!'
+                      : 'Draft Saved!'}
+                  </h3>
+                  <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+                    {wizardCreatedSku?.lifecycle_status === 'PUBLISHED' || wizardCreatedSku?.status === 'PUBLISHED'
+                      ? 'Your product is ready. Set your wholesale price and stock in Price & Offers.'
+                      : 'Saved as Draft in My Catalog. Publish it whenever you are ready to sell.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button type="button" variant="outline" size="sm" className="rounded-xl" onClick={() => { setWizardStep(1); navigate('/supplier/catalog'); }}>
+                    View in My Catalog
+                  </Button>
+                  <Button type="button" size="sm" icon={Tag} className="rounded-xl" onClick={() => { setWizardStep(1); navigate('/supplier/offers'); }}>
+                    Go to Price &amp; Offers
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Card>
+        )}
+
+        {activeTab === 'browse' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-4 space-y-4">
+              <Card className="p-4 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-3">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  Approved Categories ({categories.length})
+                </span>
+                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                  {categories.map((cat) => {
+                    const isSelected = String(cat.id) === String(selectedCategoryId);
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => handleSelectCategory(String(cat.id))}
+                        className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs transition-all flex items-center justify-between cursor-pointer ${
+                          isSelected
+                            ? 'bg-[var(--brand-accent)] border-[var(--brand-accent)] text-[var(--text-on-champagne)] font-semibold shadow-xs'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--brand-accent)]/50'
+                        }`}
+                      >
+                        <div className="font-semibold">{cat.name}</div>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] tabular-nums ${
+                          isSelected
+                            ? 'bg-black/10 text-[var(--text-on-champagne)]'
+                            : 'bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                        }`}>
+                          {cat.active_family_count} types
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </Card>
+
+              <Card className="p-4 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                    Product Families ({filteredFamiliesForCategory.length})
+                  </span>
+                </div>
+                <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                  {filteredFamiliesForCategory.map((fam) => {
+                    const isSelected = String(fam.id) === String(selectedFamilyId);
+                    return (
+                      <button
+                        key={fam.id}
+                        type="button"
+                        onClick={() => setSelectedFamilyId(String(fam.id))}
+                        className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs transition-all flex items-center justify-between cursor-pointer ${
+                          isSelected
+                            ? 'bg-[var(--brand-accent)] text-[var(--text-on-champagne)] border-[var(--brand-accent)] font-semibold shadow-xs'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--brand-accent)]/50'
+                        }`}
+                      >
+                        <div>
+                          <div>{fam.name}</div>
+                          <div className={`text-[10px] ${isSelected ? 'opacity-80' : 'text-[var(--text-muted)]'}`}>
+                            Units: {(fam.allowed_pack_units || ['kg']).join(', ')}
+                          </div>
+                        </div>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] tabular-nums ${
+                          isSelected ? 'bg-black/10 text-[var(--text-on-champagne)]' : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border border-[var(--border-subtle)]'
+                        }`}>
+                          {fam.approved_variant_count || 0}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </Card>
+            </div>
+
+            <div className="lg:col-span-8">
+              <Card className="p-5 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--brand-accent)]">
+                      Approved MilJor Catalog
+                    </span>
+                    <h3 className="text-base font-bold text-[var(--text-primary)]">
+                      {currentFamily ? currentFamily.name : 'Select a Product Family'}
+                    </h3>
+                  </div>
+                </div>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={variantSearch}
+                    onChange={(e) => setVariantSearch(e.target.value)}
+                    placeholder="Search approved products by brand, variety, grade, or pack size..."
+                    className="w-full pl-9 pr-4 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
+                  />
+                </div>
+                <div className="space-y-2.5">
+                  {filteredVariants.length === 0 ? (
+                    <div className="p-6 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 text-center text-xs text-[var(--text-secondary)]">
+                      No approved pack sizes in this family yet.
+                    </div>
+                  ) : (
+                    filteredVariants.map((variant) => (
+                      <div key={variant.id} className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-1">
+                        <div className="text-sm font-bold text-[var(--text-primary)]">
+                          {variant.variant_title || variant.spec_title}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
+                          <span><strong>Brand:</strong> {variant.brand || 'Unbranded'}</span>
+                          <span><strong>Variety:</strong> {variant.variety}</span>
+                          {variant.quality_grade && <span><strong>Grade:</strong> {variant.quality_grade}</span>}
+                          <span><strong>Pack:</strong> {variant.pack_size}{variant.pack_unit} ({variant.packaging_type})</span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </Card>
+            </div>
+          </div>
+        )}
+
         {activeTab === 'products' && (
           <div className="space-y-5">
             <Card className="p-5 sm:p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] space-y-5">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
                 <div>
-                  <h2 className="text-lg font-bold text-[var(--text-primary)]">
-                    My Products &amp; Pack Sizes
+                  <h2 className="text-base sm:text-lg font-semibold text-[var(--text-primary)]">
+                    Products &amp; Pack Sizes
                   </h2>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Select any product to view its pack sizes, publish ready packs, or set price and stock.
+                    View, publish, archive, or delete your catalog products and pack sizes
                   </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    icon={Layers}
-                    onClick={() => setShowApprovedCatalog((prev) => !prev)}
-                    className="text-xs whitespace-nowrap"
-                  >
-                    {showApprovedCatalog ? 'Hide Approved Catalog' : 'Browse Approved Catalog'}
-                  </Button>
-                  <Button
-                    size="sm"
-                    icon={Plus}
-                    onClick={() => openAddProductWizard()}
-                    className="text-xs whitespace-nowrap"
-                  >
-                    Add Product
-                  </Button>
                 </div>
               </div>
 
               {/* Search My Products */}
-              {mySupplierProducts.length > 0 && (
+              {mySupplierProducts.filter((p) => p.status !== 'ARCHIVED').length > 0 && (
                 <div className="relative">
                   <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={productSearch}
                     onChange={(e) => setProductSearch(e.target.value)}
-                    placeholder="Search your products by name, brand, variety, or category..."
+                    placeholder="Search products..."
                     className="w-full pl-9 pr-4 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
                   />
                 </div>
               )}
 
-              {mySupplierProducts.length === 0 ? (
+              {mySupplierProducts.filter((p) => p.status !== 'ARCHIVED').length === 0 ? (
                 <div className="p-8 rounded-2xl bg-[var(--bg-elevated)] border border-dashed border-[var(--border-subtle)] text-center space-y-3">
                   <Package className="w-9 h-9 text-[var(--brand-accent)] mx-auto" />
-                  <p className="text-sm font-bold text-[var(--text-primary)]">Start Your Business Catalog</p>
+                  <p className="text-sm font-bold text-[var(--text-primary)]">No Active Products</p>
                   <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
-                    Add your first product in 4 simple steps — pick a product type, enter your brand or commodity details, add a pack size, and set your wholesale price.
+                    Use Add Product in the sidebar to add your first product and pack size, or check Archived to restore items.
                   </p>
-                  <Button size="sm" icon={Plus} onClick={() => openAddProductWizard()}>
-                    Add Your First Product
-                  </Button>
                 </div>
               ) : (
                 <div className="space-y-3">
                   {mySupplierProducts
+                    .filter((sp) => sp.status !== 'ARCHIVED')
                     .filter((sp) => {
                       const q = productSearch.trim().toLowerCase();
                       if (!q) return true;
@@ -1361,17 +1881,15 @@ export const SupplierCatalogPage = () => {
 
                       let nextActionText = '';
                       if (sp.status === 'ARCHIVED') {
-                        nextActionText = 'Restore to sell again';
+                        nextActionText = 'Restore to sell';
                       } else if (productSkus.length === 0) {
-                        nextActionText = 'Next: Add a pack size';
+                        nextActionText = 'Add a pack size';
                       } else if (!hasPublishedPack) {
-                        nextActionText = 'Next: Publish a pack size';
+                        nextActionText = 'Publish a pack size';
                       } else if (anyOfferCount === 0) {
-                        nextActionText = 'Next: Add price & stock';
+                        nextActionText = 'Add price & stock';
                       } else if (activeOfferCount === 0) {
-                        nextActionText = 'Activate an offer to sell';
-                      } else {
-                        nextActionText = 'Live & ready for pools';
+                        nextActionText = 'Activate an offer';
                       }
 
                       const isExpanded = Number(selectedProductId) === Number(sp.id);
@@ -1393,12 +1911,12 @@ export const SupplierCatalogPage = () => {
                               className="flex-1 text-left space-y-1.5 cursor-pointer"
                             >
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                                <span className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full border inline-flex items-center gap-1 ${
                                   statusLabel === 'Ready'
-                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                    ? 'miljor-badge-active'
                                     : statusLabel === 'Archived'
-                                    ? 'bg-stone-500/15 text-stone-500'
-                                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                    ? 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-muted)]'
+                                    : 'miljor-badge-pending'
                                 }`}>
                                   {statusLabel === 'Ready' ? <CheckCircle2 className="w-3 h-3" /> : statusLabel === 'Incomplete' ? <Clock className="w-3 h-3" /> : <Archive className="w-3 h-3" />}
                                   {statusLabel}
@@ -1441,8 +1959,19 @@ export const SupplierCatalogPage = () => {
                                 {isExpanded ? 'Hide Packs' : `View Packs (${productSkus.length})`}
                               </Button>
                               {sp.status === 'DRAFT' && (
-                                <Button size="sm" variant="outline" icon={Edit3} className="whitespace-nowrap" onClick={() => openEditSupplierProductModal(sp)}>
+                                <Button size="sm" variant="outline" icon={Edit3} className="whitespace-nowrap rounded-xl" onClick={() => openEditSupplierProductModal(sp)}>
                                   Edit Draft
+                                </Button>
+                              )}
+                              {sp.status === 'DRAFT' && productSkus.length === 0 && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  icon={Trash2}
+                                  className="whitespace-nowrap rounded-xl text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                                  onClick={() => setConfirmDelete({ kind: 'product', id: sp.id, title: sp.title || sp.variety })}
+                                >
+                                  Delete
                                 </Button>
                               )}
                               {sp.status !== 'ARCHIVED' && (
@@ -1512,18 +2041,18 @@ export const SupplierCatalogPage = () => {
                                             <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">
                                               {sku.pack_size} {sku.pack_unit} {sku.purchasing_unit} ({sku.packaging_type})
                                             </span>
-                                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${
                                               sku.status === 'PUBLISHED'
-                                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                ? 'miljor-badge-active'
                                                 : sku.status === 'ARCHIVED'
-                                                ? 'bg-stone-500/15 text-stone-500'
-                                                : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                                ? 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-muted)]'
+                                                : 'miljor-badge-pending'
                                             }`}>
                                               {sku.status === 'PUBLISHED' && <Lock className="w-2.5 h-2.5" />}
                                               {packStatusLabel}
                                             </span>
                                             {linkedOffer && (
-                                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
+                                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full border miljor-badge-pending">
                                                 PKR {Number(linkedOffer.base_unit_price).toLocaleString()} · {linkedOffer.available_stock} in stock ({linkedOffer.status})
                                               </span>
                                             )}
@@ -1539,11 +2068,20 @@ export const SupplierCatalogPage = () => {
                                         <div className="flex flex-wrap items-center gap-2 shrink-0">
                                           {sku.status === 'DRAFT' && (
                                             <>
-                                              <Button size="sm" variant="outline" icon={Edit3} className="whitespace-nowrap" onClick={() => openEditSkuModal(sku)}>
+                                              <Button size="sm" variant="outline" icon={Edit3} className="whitespace-nowrap rounded-xl" onClick={() => openEditSkuModal(sku)}>
                                                 Edit Pack
                                               </Button>
-                                              <Button size="sm" icon={Lock} className="whitespace-nowrap" onClick={() => setConfirmPublishSku(sku)}>
+                                              <Button size="sm" icon={Lock} className="whitespace-nowrap rounded-xl" onClick={() => setConfirmPublishSku(sku)}>
                                                 Publish &amp; Lock
+                                              </Button>
+                                              <Button
+                                                size="sm"
+                                                variant="outline"
+                                                icon={Trash2}
+                                                className="whitespace-nowrap rounded-xl text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                                                onClick={() => setConfirmDelete({ kind: 'sku', id: sku.id, title: supplierSkuDisplayTitle(sku) })}
+                                              >
+                                                Delete
                                               </Button>
                                             </>
                                           )}
@@ -1576,162 +2114,6 @@ export const SupplierCatalogPage = () => {
                 </div>
               )}
             </Card>
-
-            {/* Collapsible Approved MilJor Catalog Discovery */}
-            {showApprovedCatalog && (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-4 space-y-4">
-                  <Card className="p-4 bg-[var(--bg-card)] border-[var(--border-subtle)] space-y-3">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                      Approved Categories ({categories.length})
-                    </span>
-                    <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-                      {categories.map((cat) => {
-                        const isSelected = String(cat.id) === String(selectedCategoryId);
-                        return (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => handleSelectCategory(String(cat.id))}
-                            className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs transition-all flex items-center justify-between cursor-pointer ${
-                              isSelected
-                                ? 'bg-[var(--brand-accent)] border-[var(--brand-accent)] text-[var(--text-on-champagne)] font-semibold shadow-xs'
-                                : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--brand-accent)]/50'
-                            }`}
-                          >
-                            <div className="font-semibold">{cat.name}</div>
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] tabular-nums ${
-                              isSelected
-                                ? 'bg-black/10 text-[var(--text-on-champagne)]'
-                                : 'bg-[var(--bg-card)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
-                            }`}>
-                              {cat.active_family_count} types
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </Card>
-
-                  <Card className="p-4 bg-[var(--bg-card)] border-[var(--border-subtle)] space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                        Product Types ({filteredFamiliesForCategory.length})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => openNewRequestModal('NEW_FAMILY')}
-                        className="text-[11px] font-semibold text-[var(--brand-accent)] hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" />
-                        Missing Product Type?
-                      </button>
-                    </div>
-
-                    <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
-                      {filteredFamiliesForCategory.map((fam) => {
-                        const isSelected = String(fam.id) === String(selectedFamilyId);
-                        return (
-                          <button
-                            key={fam.id}
-                            type="button"
-                            onClick={() => setSelectedFamilyId(String(fam.id))}
-                            className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs transition-all flex items-center justify-between cursor-pointer ${
-                              isSelected
-                                ? 'bg-[var(--brand-accent)] text-[var(--text-on-champagne)] border-[var(--brand-accent)] font-semibold shadow-xs'
-                                : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--brand-accent)]/50'
-                            }`}
-                          >
-                            <div>
-                              <div>{fam.name}</div>
-                              <div className={`text-[10px] ${isSelected ? 'opacity-80' : 'text-[var(--text-muted)]'}`}>
-                                Units: {(fam.allowed_pack_units || ['kg']).join(', ')}
-                              </div>
-                            </div>
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] tabular-nums ${
-                              isSelected ? 'bg-black/10 text-[var(--text-on-champagne)]' : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border border-[var(--border-subtle)]'
-                            }`}>
-                              {fam.approved_variant_count || 0}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </Card>
-                </div>
-
-                <div className="lg:col-span-8 space-y-4">
-                  <Card className="p-5 bg-[var(--bg-card)] border-[var(--border-subtle)] space-y-4">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
-                      <div>
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--brand-accent)]">
-                          Approved MilJor Catalog
-                        </span>
-                        <h3 className="text-base font-bold text-[var(--text-primary)]">
-                          {currentFamily ? `${currentFamily.name}` : 'Select a Product Type'}
-                        </h3>
-                      </div>
-                      <Button size="sm" icon={Plus} onClick={() => openAddProductWizard(selectedFamilyId)} className="text-xs">
-                        Add Product Here
-                      </Button>
-                    </div>
-
-                    <div className="relative">
-                      <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={variantSearch}
-                        onChange={(e) => setVariantSearch(e.target.value)}
-                        placeholder="Search by brand, variety, grade, or pack size..."
-                        className="w-full pl-9 pr-4 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
-                      />
-                    </div>
-
-                    <div className="space-y-3">
-                      {filteredVariants.length === 0 && (
-                        <div className="p-6 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 text-center space-y-2">
-                          <p className="text-xs font-semibold text-[var(--text-primary)]">
-                            No published packs in this product type yet
-                          </p>
-                          <p className="text-xs text-[var(--text-secondary)]">
-                            Use &ldquo;Add Product Here&rdquo; to create your own product and pack size under {currentFamily?.name || 'this family'}.
-                          </p>
-                        </div>
-                      )}
-                      {filteredVariants.map((variant) => {
-                        const myExistingOffer = myListings.find((l) => Number(l.product_spec_id) === Number(variant.id));
-                        return (
-                          <div
-                            key={variant.id}
-                            className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                          >
-                            <div className="space-y-1">
-                              <h4 className="text-sm font-bold text-[var(--text-primary)]">
-                                {variant.variant_title || variant.title}
-                              </h4>
-                              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
-                                <span><strong>Brand:</strong> {variant.brand || 'Unbranded'}</span>
-                                <span><strong>Variety:</strong> {variant.variety}</span>
-                                {variant.quality_grade && <span><strong>Grade:</strong> {variant.quality_grade}</span>}
-                                <span><strong>Pack:</strong> {variant.pack_size}{variant.pack_unit} ({variant.packaging_type})</span>
-                              </div>
-                            </div>
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              onClick={() => openCreateOfferModal(variant)}
-                              className="text-xs shrink-0"
-                            >
-                              {myExistingOffer ? 'Edit Price & Stock' : 'Add Price & Stock'}
-                            </Button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </Card>
-                </div>
-              </div>
-            )}
           </div>
         )}
 
@@ -1763,9 +2145,20 @@ export const SupplierCatalogPage = () => {
                           <div className="text-xs font-bold text-[var(--text-primary)]">{sp.title || sp.variety}</div>
                           <div className="text-[11px] text-[var(--text-secondary)]">{sp.category_name} → {sp.family_name}</div>
                         </div>
-                        <Button size="sm" variant="outline" icon={RotateCcw} onClick={() => handleRestoreSupplierProduct(sp.id)}>
-                          Restore Product
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button size="sm" variant="outline" icon={RotateCcw} className="rounded-xl" onClick={() => handleRestoreSupplierProduct(sp.id)}>
+                            Restore Product
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={Trash2}
+                            className="rounded-xl text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                            onClick={() => setConfirmDelete({ kind: 'product', id: sp.id, title: sp.title || sp.variety })}
+                          >
+                            Delete
+                          </Button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1779,9 +2172,20 @@ export const SupplierCatalogPage = () => {
                           <div className="text-xs font-bold text-[var(--text-primary)]">{supplierSkuDisplayTitle(sku)}</div>
                           <div className="text-[11px] text-[var(--text-secondary)]">{sku.pack_size} {sku.pack_unit} {sku.purchasing_unit} ({sku.packaging_type})</div>
                         </div>
-                        <Button size="sm" variant="outline" icon={RotateCcw} onClick={() => handleRestoreSku(sku)}>
-                          Restore Pack Size
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button size="sm" variant="outline" icon={RotateCcw} className="rounded-xl" onClick={() => handleRestoreSku(sku)}>
+                            Restore Pack Size
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={Trash2}
+                            className="rounded-xl text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                            onClick={() => setConfirmDelete({ kind: 'sku', id: sku.id, title: supplierSkuDisplayTitle(sku) })}
+                          >
+                            Delete
+                          </Button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1796,11 +2200,20 @@ export const SupplierCatalogPage = () => {
                           <div className="text-[11px] text-[var(--text-secondary)]">PKR {Number(l.base_unit_price).toLocaleString()} · {l.available_stock} packs</div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <Button size="sm" variant="outline" onClick={() => handleRestoreListing(l, 'PAUSED')}>
+                          <Button size="sm" variant="outline" className="rounded-xl" onClick={() => handleRestoreListing(l, 'PAUSED')}>
                             Restore as Paused
                           </Button>
-                          <Button size="sm" onClick={() => handleRestoreListing(l, 'ACTIVE')}>
+                          <Button size="sm" className="rounded-xl" onClick={() => handleRestoreListing(l, 'ACTIVE')}>
                             Restore &amp; Activate
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={Trash2}
+                            className="rounded-xl text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                            onClick={() => setConfirmDelete({ kind: 'listing', id: l.id, title: l.variant_title || l.spec_title || `Offer #${l.id}` })}
+                          >
+                            Delete
                           </Button>
                         </div>
                       </div>
@@ -1812,47 +2225,113 @@ export const SupplierCatalogPage = () => {
           </Card>
         )}
 
-        {/* TAB 2: MY OFFERS (Price & Stock) */}
-        {activeTab === 'offers' && (
-          <Card className="p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
-              <div>
-                <h2 className="text-lg font-bold text-[var(--text-primary)]">My Offers — Price &amp; Stock</h2>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Set your wholesale unit price, available stock, minimum buyer order, and batch dispatch minimum, or launch a Regular Buying Pool.
-                </p>
-              </div>
-              <Button size="sm" icon={Plus} onClick={() => setActiveTab('products')} className="shrink-0 whitespace-nowrap">
-                Add Price &amp; Stock
-              </Button>
-            </div>
+        {/* TAB 2: PRICE & OFFERS */}
+        {activeTab === 'offers' && (() => {
+          const unlistedPublishedSkus = mySupplierSkus.filter(
+            (sku) =>
+              sku.status === 'PUBLISHED' &&
+              !myListings.some(
+                (l) =>
+                  Number(l.supplier_sku_id) === Number(sku.id) ||
+                  Number(l.product_spec_id) === Number(sku.linked_spec_id || sku.id)
+              )
+          );
+          const visibleListings = myListings.filter((l) => l.status !== 'ARCHIVED');
+          return (
+            <div className="space-y-5">
+              {/* Ready for Pricing: Published Pack Sizes without an offer yet */}
+              {unlistedPublishedSkus.length > 0 && (
+                <Card className="p-5 sm:p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+                    <div>
+                      <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                        Ready for Pricing ({unlistedPublishedSkus.length})
+                      </h2>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        These published pack sizes do not have a wholesale price yet. Set price and stock to make them live for buyers.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {unlistedPublishedSkus.map((sku) => (
+                      <div
+                        key={`ready-sku-${sku.id}`}
+                        className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs font-bold text-[var(--text-primary)] truncate">
+                            {supplierSkuDisplayTitle(sku)}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)]">
+                            {sku.pack_size} {sku.pack_unit} · {sku.packaging_type}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          icon={Tag}
+                          className="rounded-xl text-xs whitespace-nowrap shrink-0"
+                          onClick={() => openCreateOfferModal(sku)}
+                        >
+                          Set Price &amp; Stock
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
 
-            {myListings.length === 0 ? (
-              <div className="p-8 rounded-2xl bg-[var(--bg-elevated)] text-center space-y-3">
-                <Tag className="w-8 h-8 text-[var(--text-muted)] mx-auto" />
-                <p className="text-sm font-semibold text-[var(--text-primary)]">No Offers Listed Yet</p>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Publish a product pack size in My Products, then click &ldquo;Manage Price &amp; Stock&rdquo; to list your wholesale offer.
-                </p>
-                <Button size="sm" onClick={() => setActiveTab('products')}>
-                  Go to My Products
-                </Button>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {myListings.map((listing) => (
+              <Card className="p-5 sm:p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2.5">
+                      <h2 className="text-base sm:text-lg font-semibold text-[var(--text-primary)]">
+                        Commercial Offers
+                      </h2>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] tabular-nums">
+                        {visibleListings.filter((l) => l.status === 'ACTIVE').length} active
+                      </span>
+                    </div>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      <strong>Pause</strong> temporarily hides an offer from buyers (reactivate anytime). <strong>Archive</strong> retires it from your active list while preserving history.
+                    </p>
+                  </div>
+                </div>
+
+                {visibleListings.length === 0 ? (
+                  <div className="p-8 rounded-2xl bg-[var(--bg-elevated)] text-center space-y-3">
+                    <Tag className="w-8 h-8 text-[var(--text-muted)] mx-auto" />
+                    <p className="text-sm font-semibold text-[var(--text-primary)]">No Commercial Offers Yet</p>
+                    <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+                      {unlistedPublishedSkus.length > 0
+                        ? 'Click "Set Price & Stock" on any published pack size above to create your first offer.'
+                        : 'Add and publish a product pack size first, then set its wholesale price and stock here.'}
+                    </p>
+                    {unlistedPublishedSkus.length === 0 && (
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <Button size="sm" className="rounded-xl" onClick={() => navigate('/supplier/catalog/new')}>
+                          Add Product
+                        </Button>
+                        <Button size="sm" variant="outline" className="rounded-xl" onClick={() => navigate('/supplier/catalog')}>
+                          Go to My Catalog
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {visibleListings.map((listing) => (
                   <div
                     key={listing.id}
                     className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col lg:flex-row lg:items-center justify-between gap-4"
                   >
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+                        <span className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full border ${
                           listing.status === 'ACTIVE'
-                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            ? 'miljor-badge-active'
                             : listing.status === 'ARCHIVED'
-                            ? 'bg-stone-500/15 text-stone-500'
-                            : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                            ? 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-muted)]'
+                            : 'miljor-badge-pending'
                         }`}>
                           {listing.status === 'ACTIVE' ? 'Active' : listing.status === 'ARCHIVED' ? 'Archived' : 'Paused'}
                         </span>
@@ -1873,8 +2352,8 @@ export const SupplierCatalogPage = () => {
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {listing.status === 'ACTIVE' && (
-                        <Button size="sm" onClick={() => openCreatePoolModal(listing)}>
-                          Create Regular Pool
+                        <Button size="sm" icon={Layers} className="rounded-xl" onClick={() => setPoolChoiceListing(listing)}>
+                          Create Pool
                         </Button>
                       )}
                       {listing.status === 'ARCHIVED' && (
@@ -1912,6 +2391,7 @@ export const SupplierCatalogPage = () => {
                           size="sm"
                           variant="outline"
                           icon={Archive}
+                          className="rounded-xl"
                           onClick={async () => {
                             try {
                               await catalogApi.updateSupplierListingStatus(listing.id, 'ARCHIVED');
@@ -1925,146 +2405,26 @@ export const SupplierCatalogPage = () => {
                           Archive
                         </Button>
                       )}
+                      {['PAUSED', 'ARCHIVED'].includes(listing.status) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={Trash2}
+                          className="rounded-xl text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                          onClick={() => setConfirmDelete({ kind: 'listing', id: listing.id, title: listing.variant_title || listing.spec_title || `Offer #${listing.id}` })}
+                        >
+                          Delete
+                        </Button>
+                      )}
                     </div>
                   </div>
                 ))}
-              </div>
-            )}
-          </Card>
-        )}
-
-        {/* TAB 3: MY POOLS (Regular & Flash Buying Pools) */}
-        {activeTab === 'pools' && (
-          <Card className="p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] space-y-5">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
-              <div>
-                <h2 className="text-lg font-bold text-[var(--text-primary)]">
-                  My Pools — Regular &amp; Flash Buying Pools
-                </h2>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Pools are editable while in <strong>Draft</strong>. Once published, all commercial terms and your 24–72 hour promised delivery window are locked.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {myListings.some((l) => l.status === 'ACTIVE') && (
-                  <Button
-                    size="sm"
-                    icon={Plus}
-                    className="whitespace-nowrap"
-                    onClick={() => openCreatePoolModal(myListings.find((l) => l.status === 'ACTIVE'))}
-                  >
-                    Create Regular Pool
-                  </Button>
+                  </div>
                 )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  icon={Zap}
-                  className="whitespace-nowrap"
-                  onClick={() => navigate('/supplier/pools?create=1&type=flash')}
-                >
-                  Create Flash Pool
-                </Button>
-              </div>
+              </Card>
             </div>
-
-            {myPools.length === 0 ? (
-              <div className="p-8 rounded-2xl bg-[var(--bg-elevated)] text-center space-y-3">
-                <Truck className="w-8 h-8 text-[var(--text-muted)] mx-auto" />
-                <p className="text-sm font-semibold text-[var(--text-primary)]">No Buying Pools Yet</p>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Create a Regular Buying Pool from any active offer, or launch a ready-stock Flash Pool.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-5">
-                {[
-                  { key: 'draft', title: 'Draft', match: (p) => p.status === 'DRAFT' },
-                  { key: 'published', title: 'Published (Live)', match: (p) => ['ACTIVE', 'OPEN', 'PUBLISHED'].includes(p.status) },
-                  { key: 'locked', title: 'Locked / In Fulfillment', match: (p) => ['LOCKED', 'IN_PROGRESS', 'FULFILLING', 'DISPATCHED'].includes(p.status) },
-                  { key: 'completed', title: 'Completed', match: (p) => ['COMPLETED', 'DELIVERED', 'SETTLED'].includes(p.status) },
-                  { key: 'expired', title: 'Expired / Closed', match: (p) => ['EXPIRED', 'CANCELLED', 'CLOSED'].includes(p.status) },
-                ].map((group) => {
-                  const groupPools = myPools.filter(group.match);
-                  if (groupPools.length === 0) return null;
-                  return (
-                    <div key={group.key} className="space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                          {group.title}
-                        </h3>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                          {groupPools.length}
-                        </span>
-                      </div>
-                      <div className="space-y-2.5">
-                        {groupPools.map((pool) => {
-                          const isLocked = pool.status !== 'DRAFT' || Boolean(pool.is_terms_locked);
-                          return (
-                            <div
-                              key={pool.id}
-                              className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col md:flex-row md:items-center justify-between gap-4"
-                            >
-                              <div className="space-y-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)]">
-                                    {pool.pool_code}
-                                  </span>
-                                  {pool.pool_type && (
-                                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
-                                      {pool.pool_type === 'FLASH' ? 'Flash Pool' : 'Regular Buying Pool'}
-                                    </span>
-                                  )}
-                                  <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 ${
-                                    isLocked
-                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                      : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                                  }`}>
-                                    {isLocked && <Lock className="w-3 h-3" />}
-                                    {pool.status} {isLocked ? '· Terms Locked' : '· Editable Draft'}
-                                  </span>
-                                </div>
-                                <h4 className="text-sm font-bold text-[var(--text-primary)]">
-                                  {pool.product_title || pool.product_name || pool.spec_title || 'Wholesale Pool'} — Target: {pool.target_qty} {pool.pool_unit}
-                                </h4>
-                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
-                                  <span><strong>Closes:</strong> {new Date(pool.scheduled_close_at || pool.expires_at).toLocaleString('en-PK', { timeZone: 'Asia/Karachi' })}</span>
-                                  {pool.promised_delivery_at && (
-                                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                                      <strong>Promised Delivery:</strong> {new Date(pool.promised_delivery_at).toLocaleString('en-PK', { timeZone: 'Asia/Karachi' })}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                {!isLocked ? (
-                                  <>
-                                    <Button size="sm" variant="outline" onClick={() => openEditDraftPoolModal(pool)}>
-                                      Edit Draft
-                                    </Button>
-                                    <Button size="sm" onClick={() => setConfirmPublishPool(pool)}>
-                                      Publish Pool
-                                    </Button>
-                                  </>
-                                ) : (
-                                  <Button size="sm" variant="outline" onClick={() => setViewingLockedPool(pool)}>
-                                    <Lock className="w-3.5 h-3.5 mr-1" />
-                                    View Locked Terms
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </Card>
-        )}
+          );
+        })()}
 
         {/* TAB 4: REQUESTS */}
         {activeTab === 'requests' && (
@@ -2105,18 +2465,29 @@ export const SupplierCatalogPage = () => {
                         <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)]">
                           {reqItem.request_code}
                         </span>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-purple-500/10 text-purple-600 dark:text-purple-400">
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-[var(--brand-accent)]/12 text-[var(--brand-accent)] border border-[var(--brand-accent)]/25">
                           {reqItem.request_type}
                         </span>
-                        <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                        <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full border miljor-badge-pending">
                           {reqItem.status}
                         </span>
                       </div>
                       {canEdit && (
-                        <Button size="sm" variant="outline" onClick={() => openEditRequestModal(reqItem)}>
-                          <Edit3 className="w-3.5 h-3.5 mr-1" />
-                          Edit & Resubmit
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button size="sm" variant="outline" className="rounded-xl" onClick={() => openEditRequestModal(reqItem)}>
+                            <Edit3 className="w-3.5 h-3.5 mr-1" />
+                            Edit &amp; Resubmit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            icon={Trash2}
+                            className="rounded-xl text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                            onClick={() => setConfirmDelete({ kind: 'request', id: reqItem.id, title: reqItem.proposed_family_name || reqItem.request_code })}
+                          >
+                            Delete
+                          </Button>
+                        </div>
                       )}
                     </div>
                     <h3 className="text-sm font-bold text-[var(--text-primary)]">
@@ -2130,6 +2501,7 @@ export const SupplierCatalogPage = () => {
             </div>
           </Card>
         )}
+        </div>
 
         {/* MODAL A: CREATE / EDIT SUPPLIER-OWNED PRODUCT */}
         {productModalOpen && (
@@ -2138,13 +2510,13 @@ export const SupplierCatalogPage = () => {
               <div className="flex items-start justify-between border-b border-[var(--border-subtle)] pb-3">
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600">
-                    Supplier-Owned Product Identity (Level 3)
+                    Product Details
                   </span>
                   <h3 className="text-base font-bold text-[var(--text-primary)]">
-                    {editingSupplierProduct ? 'Edit Draft Supplier Product' : 'Define Supplier-Owned Product'}
+                    {editingSupplierProduct ? 'Edit Draft Product' : 'Add Product'}
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Brand and quality grade are completely optional. Unbranded commodities are first-class citizens.
+                    Brand and quality grade are optional. Unbranded commodities are welcome.
                   </p>
                 </div>
                 <button type="button" onClick={() => setProductModalOpen(false)} className="p-1 text-[var(--text-muted)]">
@@ -2381,6 +2753,61 @@ export const SupplierCatalogPage = () => {
           </div>
         )}
 
+        {/* CREATE POOL CHOICE MODAL (REGULAR VS FLASH) */}
+        {poolChoiceListing && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <Card className="w-full max-w-md p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-[var(--text-primary)]">Choose Pool Type</h3>
+                  <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                    {poolChoiceListing.variant_title || poolChoiceListing.spec_title}
+                  </p>
+                </div>
+                <button type="button" onClick={() => setPoolChoiceListing(null)} className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = poolChoiceListing;
+                    setPoolChoiceListing(null);
+                    openCreatePoolModal(target);
+                  }}
+                  className="w-full p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--brand-accent)] text-left transition-all cursor-pointer space-y-1"
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)]">
+                    <Layers className="w-4 h-4 text-[var(--brand-accent)]" />
+                    <span>Regular Buying Pool</span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    Collect collective buyer orders toward a target quantity before dispatch.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const listingId = poolChoiceListing.id;
+                    setPoolChoiceListing(null);
+                    navigate(`/supplier/pools?create=1&type=flash&listingId=${listingId}`);
+                  }}
+                  className="w-full p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--brand-accent)] text-left transition-all cursor-pointer space-y-1"
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-[var(--text-primary)]">
+                    <Zap className="w-4 h-4 text-amber-500" />
+                    <span>Flash Pool</span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    Launch a ready-stock, time-limited wholesale deal for immediate buyer orders.
+                  </p>
+                </button>
+              </div>
+            </Card>
+          </div>
+        )}
+
         {/* B2: Archiving is intentionally explicit and does not bypass open pools. */}
         {confirmArchive && (
           <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
@@ -2391,8 +2818,38 @@ export const SupplierCatalogPage = () => {
                 Archiving is blocked if any related non-terminal pool still has commitments.
               </p>
               <div className="flex items-center justify-end gap-2">
-                <Button size="sm" variant="outline" disabled={archiveSubmitting} onClick={() => setConfirmArchive(null)}>Keep Active</Button>
-                <Button size="sm" disabled={archiveSubmitting} onClick={handleConfirmArchive}>{archiveSubmitting ? 'Archiving...' : 'Confirm Archive'}</Button>
+                <Button size="sm" variant="outline" className="rounded-xl" disabled={archiveSubmitting} onClick={() => setConfirmArchive(null)}>Keep Active</Button>
+                <Button size="sm" className="rounded-xl" disabled={archiveSubmitting} onClick={handleConfirmArchive}>{archiveSubmitting ? 'Archiving...' : 'Confirm Archive'}</Button>
+              </div>
+            </Card>
+          </div>
+        )}
+
+        {/* SAFE DELETE CONFIRMATION MODAL */}
+        {confirmDelete && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <Card className="w-full max-w-md p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-4">
+              <div className="flex items-center gap-2.5 text-rose-600 dark:text-rose-400">
+                <Trash2 className="w-5 h-5" />
+                <h3 className="text-base font-bold text-[var(--text-primary)]">
+                  Delete {confirmDelete.kind === 'product' ? 'Product' : confirmDelete.kind === 'sku' ? 'Pack Size' : confirmDelete.kind === 'request' ? 'Catalog Request' : 'Offer'}?
+                </h3>
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                <strong>{confirmDelete.title}</strong> will be permanently removed. Items linked to published pack sizes, pools, or buyer quotes cannot be deleted and must be archived instead.
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <Button size="sm" variant="outline" className="rounded-xl" disabled={deleteSubmitting} onClick={() => setConfirmDelete(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white border-0"
+                  disabled={deleteSubmitting}
+                  onClick={handleConfirmDelete}
+                >
+                  {deleteSubmitting ? 'Deleting...' : 'Delete Permanently'}
+                </Button>
               </div>
             </Card>
           </div>
@@ -2922,7 +3379,7 @@ export const SupplierCatalogPage = () => {
               <div className="flex items-start justify-between border-b border-[var(--border-subtle)] pb-3">
                 <div className="space-y-1">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--brand-accent)]">
-                    Guided Product Setup · Step {Math.min(wizardStep, 4)} of 4
+                    Add Product · Step {Math.min(wizardStep, 4)} of 4
                   </span>
                   <h3 className="text-lg font-bold text-[var(--text-primary)]">
                     {wizardStep === 1 && 'Step 1: Choose Product Type'}

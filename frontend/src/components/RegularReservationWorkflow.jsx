@@ -1,4 +1,5 @@
-import React,{useRef,useState} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
+import {Link} from 'react-router-dom';
 import apiClient from '../api/client';
 import {CountdownTimer} from './ui/CountdownTimer';
 // B4-only explicit buyer commercial decision and order conversion.
@@ -8,6 +9,8 @@ export function RegularReservationWorkflow({reservation,onRefresh}){
  const [offer,setOffer]=useState(null),[readiness,setReadiness]=useState(null);
  const [loading,setLoading]=useState(false),[busy,setBusy]=useState(false);
  const [error,setError]=useState(''),[confirmation,setConfirmation]=useState('');
+ const [savedAddresses,setSavedAddresses]=useState([]);
+ const [selectedAddressId,setSelectedAddressId]=useState('');
  const [address,setAddress]=useState(''),[createdOrder,setCreatedOrder]=useState(null);
  const [declineReason,setDeclineReason]=useState('NO_LONGER_NEEDED');
  const decisionIntent=useRef(null),orderIntent=useRef(null);
@@ -23,6 +26,19 @@ export function RegularReservationWorkflow({reservation,onRefresh}){
    }catch(e){setError(e.response?.data?.error?.message||'Commercial offer status is not yet available.');}
    finally{setLoading(false);}
  };
+ useEffect(()=>{
+   fetchState();
+   apiClient.get('/buyer/addresses').then((res)=>{
+     const rows=res?.data?.data?.addresses||res?.data?.addresses||[];
+     setSavedAddresses(rows);
+     const def=rows.find((x)=>x.is_default)||rows[0];
+     if(def){
+       setSelectedAddressId(String(def.id));
+       const formatted=[def.label,def.address_line,def.society_area,def.city].filter(Boolean).join(', ');
+       if(formatted)setAddress(formatted);
+     }
+   }).catch(()=>{});
+ },[reservation.id]);
  const decide=async(action)=>{
    if(busy||confirmation!==action)return;
    setBusy(true);setError('');
@@ -59,48 +75,104 @@ export function RegularReservationWorkflow({reservation,onRefresh}){
    }catch(e){setUncertain(!e.response);setError(e.response?.data?.error?.message||e.message||'B4 order conversion status is uncertain; check your Orders before retrying.');}
    finally{setBusy(false);}
  };
- return <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 space-y-3">
-   <div className="flex justify-between gap-2">
-     <div><strong className="text-sm">{reservation.specification?.product_title||reservation.reservation_code}</strong>
-     <p className="text-xs text-[var(--text-muted)]">{reservation.reservation_code} · {reservation.quantity} · {reservation.status}</p></div>
-     <button type="button" onClick={fetchState} disabled={loading} className="text-xs underline text-emerald-600">{loading?'Checking…':'Review final offer'}</button>
+ return <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
+   <div className="flex items-center justify-between gap-2">
+     <div className="flex flex-wrap items-center gap-2">
+       <span className="text-xs font-semibold text-[var(--text-primary)]">Final Commercial Offer</span>
+       <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border miljor-badge-pending">{reservation.status}</span>
+     </div>
+     <button type="button" onClick={fetchState} disabled={loading} className="text-xs font-medium text-[var(--brand-accent)] hover:underline cursor-pointer">{loading?'Refreshing…':'Refresh status'}</button>
    </div>
-   <p className="text-xs text-[var(--text-muted)]">Supplier: {reservation.supplier?.business_name||'Unavailable'}. Reservation is not a payment.</p>
-   {offer?.offer_available===false&&<p className="text-xs text-amber-600">{offer.message||'Awaiting pool qualification or supplier acceptance.'}</p>}
-   {offer?.offer_available===true&&<div className="rounded-lg border border-[var(--border-subtle)] p-3 space-y-3">
-     <p className="text-xs font-bold">Confirmed supplier commercial offer</p>
-     <p className="text-sm">Quantity: {offer.reservation.quantity} {offer.reservation.unit} · Supplier price: Rs. {Number(offer.pricing.candidate_unit_price).toLocaleString('en-PK',{minimumFractionDigits:2})} per unit</p>
-     <p className="text-xs">Merchandise subtotal: Rs. {Number(offer.pricing.estimated_subtotal).toLocaleString('en-PK',{minimumFractionDigits:2})}</p>
-     <p className="text-xs text-[var(--text-muted)]">Delivery and buyer processing fees will be determined by the server before checkout. This is NOT the total payable amount.</p>
-     {offer.deadlines?.buyer_commitment_deadline&&<CountdownTimer deadline={offer.deadlines.buyer_commitment_deadline} label="Buyer commitment closes" compact/>}
-     {offer.buyer_decision_status?.can_accept&&<div className="space-y-2">
-       {confirmation?<div className="text-xs space-y-2"><p>This {confirmation} decision is final. Confirm only if you agree to the supplier's terms.</p>
+   {offer?.offer_available===false&&<p className="text-xs text-amber-600 dark:text-amber-400">{offer.message||'Awaiting pool qualification or supplier acceptance.'}</p>}
+   {offer?.offer_available===true&&<div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 space-y-2.5">
+     <div className="flex flex-wrap items-center justify-between gap-2">
+       <p className="text-xs font-semibold text-[var(--text-primary)]">Confirmed Supplier Offer</p>
+       <span className="text-xs font-semibold tabular-nums text-[var(--text-primary)]">Rs. {Number(offer.pricing.candidate_unit_price).toLocaleString('en-PK',{minimumFractionDigits:2})} / {offer.reservation.unit}</span>
+     </div>
+     <p className="text-xs text-[var(--text-secondary)] tabular-nums">
+       Quantity: <strong>{offer.reservation.quantity} {offer.reservation.unit}</strong> · Merchandise Subtotal: <strong>Rs. {Number(offer.pricing.estimated_subtotal).toLocaleString('en-PK',{minimumFractionDigits:2})}</strong>
+     </p>
+     {offer.deadlines?.buyer_commitment_deadline&&<CountdownTimer deadline={offer.deadlines.buyer_commitment_deadline} label="Commitment closes" compact/>}
+     {offer.buyer_decision_status?.can_accept&&<div className="space-y-2 pt-1">
+       {confirmation?<div className="text-xs space-y-2"><p className="text-[var(--text-secondary)]">Confirm your {confirmation.toLowerCase()} decision:</p>
          {confirmation==='DECLINE'&&<select value={declineReason} onChange={e=>setDeclineReason(e.target.value)}
-           className="block w-full border border-[var(--border-subtle)] rounded-lg p-2 bg-[var(--bg-elevated)]">
+           className="block w-full border border-[var(--border-subtle)] rounded-xl p-2 bg-[var(--bg-elevated)] text-xs text-[var(--text-primary)]">
            {['PRICE_HIGH','FOUND_ALTERNATIVE','NO_LONGER_NEEDED','DELIVERY_WINDOW_UNSUITABLE','TERMS_UNACCEPTABLE','OTHER']
              .map(code=><option key={code} value={code}>{code.replaceAll('_',' ')}</option>)}
          </select>}
-         <button type="button" onClick={()=>decide(confirmation)} disabled={busy} className="bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-lg px-3 py-2 shadow-xs hover:opacity-95 transition cursor-pointer">Confirm {confirmation}</button>
-         <button type="button" onClick={()=>setConfirmation('')} className="ml-2 underline">Go back</button>
-       </div>:<div className="flex gap-2"><button type="button" onClick={()=>setConfirmation('ACCEPT')} className="bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-lg px-3 py-2 text-xs shadow-xs hover:opacity-95 transition cursor-pointer">Accept offer</button>
-          <button type="button" onClick={()=>setConfirmation('DECLINE')} className="border rounded-lg px-3 py-2 text-xs">Decline</button></div>}
+         <div className="flex items-center gap-2">
+           <button type="button" onClick={()=>decide(confirmation)} disabled={busy} className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-xl px-3.5 py-2 text-xs cursor-pointer">Confirm {confirmation}</button>
+           <button type="button" onClick={()=>setConfirmation('')} className="text-xs underline text-[var(--text-muted)] cursor-pointer">Back</button>
+         </div>
+       </div>:<div className="flex gap-2"><button type="button" onClick={()=>setConfirmation('ACCEPT')} className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-xl px-3.5 py-2 text-xs cursor-pointer">Accept Offer</button>
+          <button type="button" onClick={()=>setConfirmation('DECLINE')} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer">Decline</button></div>}
      </div>}
-     {offer.buyer_decision_status?.has_decision&&<p className="text-xs font-semibold">Buyer decision: {offer.buyer_decision_status.decision}</p>}
+     {offer.buyer_decision_status?.has_decision&&<p className="text-xs font-semibold text-[var(--brand-accent)]">Your decision: {offer.buyer_decision_status.decision}</p>}
    </div>}
-   {readiness&&<p className="text-xs text-[var(--text-muted)]">
-     Order readiness: {readiness.eligible_for_order?'Ready for buyer order conversion':
-       (readiness.message||(readiness.reason_codes||[]).join(', ')||'Waiting for acceptance, quorum or deadline')}
-   </p>}
-   {readiness?.eligible_for_order&&!createdOrder&&<div className="space-y-2">
-     <label className="block text-xs space-y-1">Business delivery address
+   {readiness&&!readiness.eligible_for_order&&(()=>{
+     const existingOrderId=readiness.existing_order?.id||readiness.existing_order_id;
+     return (
+     <div className="flex flex-wrap items-center justify-between gap-2">
+       <p className="text-xs text-[var(--text-muted)]">
+         Order readiness: {readiness.message||(readiness.reason_codes||[]).join(', ')||'Waiting for acceptance, quorum or deadline'}
+       </p>
+       {(existingOrderId||(readiness.message||'').toLowerCase().includes('already been created'))&&(
+         <Link
+           to={existingOrderId?`/checkout/${existingOrderId}`:'/orders'}
+           className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-xl px-3.5 py-1.5 text-xs"
+         >
+           Go to Payment
+         </Link>
+       )}
+     </div>
+     );
+   })()}
+   {readiness?.eligible_for_order&&!createdOrder&&<div className="space-y-2.5 pt-1">
+     {savedAddresses.length>0&&(
+       <label className="block text-xs font-medium text-[var(--text-secondary)] space-y-1">
+         <span>Saved delivery address</span>
+         <select
+           value={selectedAddressId}
+           onChange={(e)=>{
+             const val=e.target.value;
+             setSelectedAddressId(val);
+             const found=savedAddresses.find((x)=>String(x.id)===val);
+             if(found){
+               setAddress([found.label,found.address_line,found.society_area,found.city].filter(Boolean).join(', '));
+             }
+           }}
+           className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-xs text-[var(--text-primary)]"
+         >
+           {savedAddresses.map((a)=>(
+             <option key={a.id} value={String(a.id)}>
+               {[a.label,a.society_area,a.address_line].filter(Boolean).join(' — ')}
+             </option>
+           ))}
+         </select>
+       </label>
+     )}
+     <label className="block text-xs font-medium text-[var(--text-secondary)] space-y-1">
+       <span>Delivery address details</span>
        <textarea rows={2} value={address} maxLength={1000} onChange={e=>setAddress(e.target.value)}
-         className="w-full border rounded-xl p-2 bg-[var(--bg-elevated)] border-[var(--border-subtle)]"/>
+         placeholder="Enter or adjust complete business delivery address in Lahore"
+         className="w-full border rounded-xl p-2.5 bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"/>
      </label>
-     <button type="button" onClick={convert} disabled={busy} className="bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-lg px-3 py-2 text-xs shadow-xs hover:opacity-95 transition cursor-pointer">Create payable B4 order</button>
+     <button type="button" onClick={convert} disabled={busy} className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-xl px-4 py-2 text-xs shadow-xs hover:opacity-95 transition cursor-pointer">
+       {busy?'Creating Order…':'Create Order & Proceed to Payment'}
+     </button>
    </div>}
-   {createdOrder&&<p className="text-xs text-emerald-600">Order {createdOrder.order_code} created. Use the Regular Pool payment-hold card above to initiate Safepay checkout.</p>}
-   {error&&<p role="alert" className="text-xs text-red-600">{error}</p>}
-   {uncertain&&<p className="text-xs text-amber-600">A network error does not prove the decision/order failed. Refresh your authoritative status before repeating any action.</p>}
+   {createdOrder&&(
+     <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-card)] p-3 flex flex-wrap items-center justify-between gap-2">
+       <p className="text-xs font-medium text-[var(--text-primary)]">
+         Order <span className="font-mono font-semibold">{createdOrder.order_code}</span> created. Complete remaining balance via Safepay checkout.
+       </p>
+       <Link to={`/checkout/${createdOrder.id}`} className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-xl px-3.5 py-1.5 text-xs">
+         Pay Now (Safepay)
+       </Link>
+     </div>
+   )}
+   {error&&<p role="alert" className="rounded-xl border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">{error}</p>}
+   {uncertain&&<p className="text-xs text-amber-600">A network error occurred. Refresh your status before repeating any action.</p>}
  </div>;
 }
 export default RegularReservationWorkflow;

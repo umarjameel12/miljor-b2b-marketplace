@@ -172,7 +172,7 @@ export default function LahoreClusterMap({
               <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-100">
                 Lahore District Cluster Network
               </h3>
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold border miljor-badge-pending">
                 <ShieldCheck className="w-3 h-3 mr-1" /> District-Verified
               </span>
             </div>

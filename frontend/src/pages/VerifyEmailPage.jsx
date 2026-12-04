@@ -91,12 +91,7 @@ export const VerifyEmailPage = () => {
       style={{ background: 'var(--bg-auth)' }}
     >
       <div
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-default)',
-          boxShadow: 'var(--shadow-elevated)',
-        }}
-        className="w-full max-w-md p-8 sm:p-10 rounded-3xl border flex flex-col gap-6 relative z-10"
+        className="w-full max-w-md p-6 sm:p-8 rounded-3xl border auth-box-enhanced miljor-fade-up flex flex-col gap-5 relative z-10 miljor-auth-stagger"
       >
         {/* Top Branding */}
         <div className="flex flex-col items-center text-center">

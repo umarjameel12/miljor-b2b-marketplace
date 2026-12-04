@@ -13,44 +13,44 @@ export const SupplierVerificationBadge = ({ status, level, size = 'md' }) => {
         return {
           label: level === 'LEVEL_3_QUALITY' ? 'Verified Quality Supplier' : 'Verified Supplier',
           icon: ShieldCheck,
-          bgClass: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
+          bgClass: 'miljor-badge-active',
         };
       case 'PENDING_REVIEW':
         return {
           label: 'Verification Pending Review',
           icon: Clock,
-          bgClass: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20',
+          bgClass: 'miljor-badge-pending',
         };
       case 'UNDER_REVIEW':
         return {
           label: 'Application Under Review',
           icon: RefreshCw,
-          bgClass: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20',
+          bgClass: 'miljor-badge-info',
         };
       case 'MORE_INFORMATION_REQUIRED':
         return {
           label: 'Revisions Requested',
           icon: AlertCircle,
-          bgClass: 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20',
+          bgClass: 'miljor-badge-pending',
         };
       case 'REJECTED':
         return {
           label: 'Verification Rejected',
           icon: XCircle,
-          bgClass: 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20',
+          bgClass: 'miljor-badge-danger',
         };
       case 'SUSPENDED':
         return {
           label: 'Account Suspended',
           icon: AlertTriangle,
-          bgClass: 'bg-stone-500/10 text-stone-600 dark:text-stone-400 border-stone-500/20',
+          bgClass: 'miljor-badge-pending',
         };
       case 'NOT_SUBMITTED':
       default:
         return {
           label: 'Unverified Profile (Draft)',
           icon: AlertTriangle,
-          bgClass: 'bg-stone-500/10 text-stone-600 dark:text-stone-400 border-stone-500/20',
+          bgClass: 'miljor-badge-pending',
         };
     }
   };

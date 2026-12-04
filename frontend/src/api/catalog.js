@@ -77,6 +77,11 @@ export const catalogApi = {
     return res.data;
   },
 
+  deleteSupplierProduct: async (productId) => {
+    const res = await apiClient.delete(`/catalog/supplier-products/${productId}`);
+    return res.data;
+  },
+
   createSupplierSku: async (payload) => {
     const res = await apiClient.post('/catalog/supplier-skus', payload);
     return res.data;
@@ -112,6 +117,11 @@ export const catalogApi = {
     return res.data;
   },
 
+  deleteSupplierSku: async (skuId) => {
+    const res = await apiClient.delete(`/catalog/supplier-skus/${skuId}`);
+    return res.data;
+  },
+
   // ---------------------------------------------------------------------------
   // C. Supplier Catalog Requests (NEW_FAMILY / NEW_VARIANT)
   // ---------------------------------------------------------------------------
@@ -132,6 +142,11 @@ export const catalogApi = {
 
   updateCatalogRequest: async (requestId, payload) => {
     const res = await apiClient.put(`/catalog/requests/${requestId}`, payload);
+    return res.data;
+  },
+
+  deleteCatalogRequest: async (requestId) => {
+    const res = await apiClient.delete(`/catalog/requests/${requestId}`);
     return res.data;
   },
 
@@ -163,6 +178,11 @@ export const catalogApi = {
     return res.data;
   },
 
+  deleteSupplierListing: async (listingId) => {
+    const res = await apiClient.delete(`/listings/${listingId}`);
+    return res.data;
+  },
+
   // ---------------------------------------------------------------------------
   // D. Admin Catalog Governance & Moderation Queue
   // ---------------------------------------------------------------------------
@@ -181,6 +201,11 @@ export const catalogApi = {
     return res.data;
   },
 
+  adminDeleteCategory: async (categoryId) => {
+    const res = await apiClient.delete(`/admin/catalog/categories/${categoryId}`);
+    return res.data;
+  },
+
   adminGetFamilies: async (params = {}) => {
     const res = await apiClient.get('/admin/catalog/families', { params });
     return res.data;
@@ -193,6 +218,11 @@ export const catalogApi = {
 
   adminUpdateFamily: async (familyId, payload) => {
     const res = await apiClient.put(`/admin/catalog/families/${familyId}`, payload);
+    return res.data;
+  },
+
+  adminDeleteFamily: async (familyId) => {
+    const res = await apiClient.delete(`/admin/catalog/families/${familyId}`);
     return res.data;
   },
 

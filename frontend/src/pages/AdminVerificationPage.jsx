@@ -36,11 +36,14 @@ export const AdminVerificationPage = () => {
 
   const [loading, setLoading] = useState(true);
   const [suppliers, setSuppliers] = useState([]);
+  const [profileChangeRequests, setProfileChangeRequests] = useState([]);
   const [error, setError] = useState(null);
 
   // Modal states
   const [selectedSupplier, setSelectedSupplier] = useState(null);
   const [modalMode, setModalMode] = useState(null); // 'approve' | 'reject' | null
+  const [selectedChangeRequest, setSelectedChangeRequest] = useState(null);
+  const [changeRejectReason, setChangeRejectReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // Plan-to-default listings mapping (MilJor Package E: Starter 4, Growth 13, Business 25)
@@ -68,8 +71,12 @@ export const AdminVerificationPage = () => {
     try {
       setLoading(true);
       setError(null);
-      const res = await adminApi.getPendingSuppliers();
-      setSuppliers(res.data.suppliers || []);
+      const [pendingRes, changesRes] = await Promise.all([
+        adminApi.getPendingSuppliers(),
+        adminApi.getPendingProfileChanges().catch(() => ({ data: { requests: [] } }))
+      ]);
+      setSuppliers(pendingRes.data.suppliers || []);
+      setProfileChangeRequests(changesRes.data?.requests || []);
     } catch (err) {
       console.error('Failed to load pending suppliers:', err);
       setError(
@@ -79,6 +86,43 @@ export const AdminVerificationPage = () => {
       );
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleApproveProfileChange = async (reqItem) => {
+    try {
+      setSubmitting(true);
+      await adminApi.reviewProfileChange(reqItem.id, { decision: 'APPROVED' });
+      toast.success(`Profile changes approved for "${reqItem.business_name || reqItem.full_name}".`);
+      fetchPendingSuppliers();
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || err.message || 'Failed to approve profile changes');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRejectProfileChange = async (e) => {
+    e.preventDefault();
+    if (!selectedChangeRequest) return;
+    if (changeRejectReason.trim().length < 5) {
+      toast.error('Please provide at least 5 characters explaining the rejection.');
+      return;
+    }
+    try {
+      setSubmitting(true);
+      await adminApi.reviewProfileChange(selectedChangeRequest.id, {
+        decision: 'REJECTED',
+        rejection_reason: changeRejectReason.trim()
+      });
+      toast.info('Profile change request rejected. Previous verified details remain intact.');
+      setSelectedChangeRequest(null);
+      setChangeRejectReason('');
+      fetchPendingSuppliers();
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || err.message || 'Failed to reject profile changes');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -234,30 +278,25 @@ export const AdminVerificationPage = () => {
           transform: translateY(0);
         }
       `}</style>
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-[var(--border-subtle)]">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[var(--border-subtle)]">
           <div>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[var(--brand-accent)]/15 text-[var(--brand-accent)]">
-                Administration
-              </span>
-            </div>
-            <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
-              Supplier Verification Queue
+            <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)]">
+              Supplier Verification
             </h1>
-            <p className="text-sm text-[var(--text-secondary)] mt-1">
-              Review and decision Lahore wholesale supplier business onboarding submissions.
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1">
+              Review business onboarding applications and verified profile updates
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              onClick={() => navigate('/admin/catalog')}
-              className="admin-header-pill h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex flex-row items-center justify-center leading-none whitespace-nowrap cursor-pointer transition-colors"
+              onClick={() => navigate('/admin/catalog/requests')}
+              className="miljor-btn-outline h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center leading-none whitespace-nowrap cursor-pointer"
             >
-              Catalog Governance &amp; Requests
+              Catalog Requests
             </button>
             <button
               type="button"
@@ -270,7 +309,7 @@ export const AdminVerificationPage = () => {
             </button>
             <div className="admin-header-pill h-9 inline-flex flex-row items-center justify-center gap-1.5 px-3.5 rounded-xl text-xs font-semibold leading-none whitespace-nowrap">
               <span>Pending Reviews:</span>
-              <span className="tabular-nums text-[var(--brand-accent)]">{suppliers.length}</span>
+              <span className="tabular-nums text-[var(--brand-accent)]">{suppliers.length + profileChangeRequests.length}</span>
             </div>
           </div>
         </div>
@@ -287,7 +326,7 @@ export const AdminVerificationPage = () => {
             <p className="text-sm font-semibold text-red-500">{error}</p>
             <Button size="sm" onClick={fetchPendingSuppliers}>Retry</Button>
           </div>
-        ) : suppliers.length === 0 ? (
+        ) : suppliers.length === 0 && profileChangeRequests.length === 0 ? (
           <Card className="p-12 text-center space-y-4">
             <div className="w-14 h-14 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--brand-accent)] flex items-center justify-center mx-auto">
               <CheckCircle className="w-7 h-7" />
@@ -295,13 +334,96 @@ export const AdminVerificationPage = () => {
             <div>
               <h3 className="text-lg font-semibold text-[var(--text-primary)]">Verification queue clear</h3>
               <p className="text-xs text-[var(--text-secondary)] mt-1 max-w-sm mx-auto">
-                No pending supplier verification submissions awaiting review.
+                No pending supplier verification submissions or profile change requests awaiting review.
               </p>
             </div>
           </Card>
         ) : (
-          <div className="space-y-4">
-            {suppliers.map((s) => {
+          <div className="space-y-6">
+            {profileChangeRequests.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                    Verified Supplier Profile Change Requests ({profileChangeRequests.length})
+                  </h2>
+                </div>
+                {profileChangeRequests.map((reqItem) => {
+                  const isSelf = user?.id === reqItem.supplier_id;
+                  const entries = Object.entries(reqItem.requested_changes || {});
+                  return (
+                    <Card
+                      key={`pcr-${reqItem.id}`}
+                      className="p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] border-l-4 border-l-[var(--brand-accent)]"
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
+                        <div className="space-y-3 flex-1">
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <h3 className="text-base font-bold text-[var(--text-primary)]">
+                              {reqItem.business_name || reqItem.full_name}
+                            </h3>
+                            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold border miljor-badge-pending">
+                              PROFILE EDIT REQUEST
+                            </span>
+                            <span className="text-xs text-[var(--text-muted)]">
+                              {reqItem.email}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {entries.map(([fieldKey, newVal]) => {
+                              const prevKey = fieldKey === 'bank_iban_masked' ? 'bank_iban_masked' : fieldKey;
+                              const prevVal = reqItem.previous_snapshot?.[prevKey];
+                              return (
+                                <div
+                                  key={fieldKey}
+                                  className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs space-y-1"
+                                >
+                                  <span className="font-semibold text-[var(--text-secondary)] uppercase tracking-wide text-[10px]">
+                                    {fieldKey.replace(/_/g, ' ')}
+                                  </span>
+                                  <div className="text-[var(--text-muted)] line-through break-words">
+                                    {prevVal ? String(prevVal) : '—'}
+                                  </div>
+                                  <div className="font-semibold text-[var(--text-primary)] break-words">
+                                    → {newVal ? String(newVal) : '—'}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-row lg:flex-col gap-2 shrink-0">
+                          <Button
+                            size="sm"
+                            disabled={submitting || isSelf}
+                            onClick={() => handleApproveProfileChange(reqItem)}
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                          >
+                            Approve Changes
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={submitting || isSelf}
+                            onClick={() => {
+                              setSelectedChangeRequest(reqItem);
+                              setChangeRejectReason('');
+                            }}
+                            className="border-red-500/40 text-red-600 hover:bg-red-500/10"
+                          >
+                            Reject Changes
+                          </Button>
+                        </div>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+
+            {suppliers.length > 0 && (
+              <div className="space-y-4">
+                {suppliers.map((s) => {
               const isSelf = user?.id === s.supplier_id;
               const isReadyForReview = s.verification_status === 'PENDING_REVIEW';
 
@@ -326,16 +448,16 @@ export const AdminVerificationPage = () => {
                         <span
                           className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
                             s.verification_status === 'PENDING_REVIEW'
-                              ? 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400'
+                              ? 'miljor-badge-pending'
                               : s.verification_status === 'UNDER_REVIEW'
-                              ? 'bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400'
-                              : 'bg-zinc-500/10 border-zinc-500/30 text-zinc-600 dark:text-zinc-400'
+                              ? 'miljor-badge-info'
+                              : 'miljor-badge-pending'
                           }`}
                         >
                           {s.verification_status.replace(/_/g, ' ')}
                         </span>
                         {s.business_type && (
-                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--brand-accent)]/15 border border-[var(--brand-accent)]/35 text-[var(--brand-accent)]">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold border miljor-badge-pending">
                             {s.business_type}
                           </span>
                         )}
@@ -450,6 +572,8 @@ export const AdminVerificationPage = () => {
                 </Card>
               );
             })}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -611,6 +735,57 @@ export const AdminVerificationPage = () => {
                   className="bg-red-600 hover:bg-red-700 text-white font-semibold"
                 >
                   {submitting ? 'Submitting...' : (modalMode === 'request-info' ? 'Request Information' : 'Reject Application')}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reject Profile Change Modal */}
+      {selectedChangeRequest && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] w-full max-w-lg rounded-2xl shadow-2xl p-6 space-y-5">
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--border-subtle)]">
+              <div className="flex items-center gap-2">
+                <XCircle className="w-5 h-5 text-red-600" />
+                <h3 className="font-bold text-base text-[var(--text-primary)]">
+                  Reject Profile Change Request
+                </h3>
+              </div>
+              <button
+                onClick={() => setSelectedChangeRequest(null)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Rejecting this request preserves all previously verified details for{' '}
+              <span className="font-bold text-[var(--text-primary)]">
+                {selectedChangeRequest.business_name || selectedChangeRequest.full_name}
+              </span>.
+            </p>
+            <form onSubmit={handleRejectProfileChange} className="space-y-4 text-xs">
+              <div>
+                <label className="font-semibold block mb-1">
+                  Rejection Reason <span className="text-red-500">*</span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={changeRejectReason}
+                  onChange={(e) => setChangeRejectReason(e.target.value)}
+                  placeholder="Explain why these profile changes were rejected..."
+                  className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
+                  required
+                />
+              </div>
+              <div className="pt-4 flex justify-end gap-3 border-t border-[var(--border-subtle)]">
+                <Button type="button" variant="outline" onClick={() => setSelectedChangeRequest(null)} disabled={submitting}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={submitting} className="bg-red-600 hover:bg-red-700 text-white font-semibold">
+                  {submitting ? 'Rejecting...' : 'Confirm Rejection'}
                 </Button>
               </div>
             </form>

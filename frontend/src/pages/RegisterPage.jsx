@@ -280,7 +280,7 @@ export const RegisterPage = () => {
 
   // Registration Form Body
   const renderForm = () => (
-    <div className="flex flex-col gap-2 w-full">
+    <div className="flex flex-col gap-2 w-full miljor-auth-stagger">
       {/* Top Branding & Positioning */}
       <div className="flex flex-col items-center text-center">
         <Link to="/" aria-label="MilJor Home" className="mb-0.5">
@@ -396,7 +396,7 @@ export const RegisterPage = () => {
       )}
 
       {/* Registration Form Fields */}
-      <form onSubmit={handleSubmit} className="flex flex-col gap-2">
+      <form key={role} onSubmit={handleSubmit} className="flex flex-col gap-2 miljor-auth-stagger">
         {/* Row 1: Business Name & Authorized Contact */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <Input
@@ -642,7 +642,7 @@ export const RegisterPage = () => {
       {/* ORIGINAL LAYOUT MODE (Reversible single-card presentation) */}
       {preferences.layoutStyle === 'original' ? (
         <div
-          className="w-full max-w-lg p-5 sm:p-6 rounded-3xl auth-box-enhanced relative z-10 shadow-xl my-auto border"
+          className="w-full max-w-lg p-5 sm:p-6 rounded-3xl auth-box-enhanced miljor-fade-up relative z-10 shadow-xl my-auto border"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
@@ -655,7 +655,7 @@ export const RegisterPage = () => {
         <div
           className={`w-full ${
             preferences.showBrandPanel ? 'max-w-5xl' : 'max-w-xl'
-          } rounded-3xl auth-box-enhanced shadow-2xl relative z-10 overflow-hidden transition-all duration-300 my-auto`}
+          } rounded-3xl auth-box-enhanced miljor-fade-up shadow-2xl relative z-10 overflow-hidden transition-all duration-300 my-auto`}
         >
           <div className={`grid ${preferences.showBrandPanel ? 'grid-cols-1 lg:grid-cols-12' : 'grid-cols-1'}`}>
             {/* Left Dedicated Create Account Hero Panel */}

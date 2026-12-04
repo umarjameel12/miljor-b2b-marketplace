@@ -19,7 +19,6 @@ import { toast } from 'react-toastify';
 import {
   Mail,
   KeyRound,
-  ArrowLeft,
   CheckCircle2,
   AlertCircle,
   RefreshCw,
@@ -367,17 +366,17 @@ export const ForgotPasswordPage = () => {
 
   // Form Body according to current Step
   const renderFormContent = () => (
-    <div className="flex flex-col gap-3.5 sm:gap-4 w-full">
+    <div className="flex flex-col gap-2.5 sm:gap-3 w-full">
       {/* Top Branding & Navigation */}
       <div className="flex flex-col items-center text-center">
-        <Link to="/" aria-label="MilJor Home" className="mb-1">
-          <Logo variant="monogram" size="lg" />
+        <Link to="/" aria-label="MilJor Home" className="mb-0.5">
+          <Logo variant="monogram" size="md" />
         </Link>
 
         {step < 4 && renderStepIndicator()}
 
         <h1
-          className="auth-heading text-2xl sm:text-[29px] leading-tight"
+          className="auth-heading text-xl sm:text-2xl leading-tight"
           style={{ color: 'var(--auth-heading-color)' }}
         >
           {step === 1 && 'Reset your password'}
@@ -440,23 +439,18 @@ export const ForgotPasswordPage = () => {
         </div>
       )}
 
-      {/* Informational Notice */}
+      {/* Compact Informational Notice */}
       {infoMessage && step === 2 && (
         <div
-          className="p-3 rounded-xl border flex items-start gap-2 text-xs"
+          className="px-3 py-2 rounded-xl border flex items-center gap-2 text-[11px] leading-snug"
           style={{
             backgroundColor: 'var(--bg-elevated)',
             borderColor: 'var(--border-subtle)',
             color: 'var(--text-secondary)',
           }}
         >
-          <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
-          <div className="flex-1 text-[11px] leading-relaxed">
-            <span>{infoMessage}</span>
-            <p className="text-[10px] text-stone-400 mt-0.5">
-              Codes expire after 10 minutes. Check your inbox and spam folder.
-            </p>
-          </div>
+          <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--brand-accent)' }} />
+          <span>Code sent to your email — expires in 10 minutes (check inbox &amp; spam).</span>
         </div>
       )}
 
@@ -492,10 +486,9 @@ export const ForgotPasswordPage = () => {
           <div className="pt-2 border-t flex justify-center" style={{ borderColor: 'var(--border-subtle)' }}>
             <Link
               to="/login"
-              className="inline-flex items-center gap-1.5 text-xs font-semibold hover:underline"
+              className="inline-flex items-center text-xs font-semibold hover:underline"
               style={{ color: 'var(--text-secondary)' }}
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back to Sign In</span>
             </Link>
           </div>
@@ -504,14 +497,7 @@ export const ForgotPasswordPage = () => {
 
       {/* STEP 2: Enter Verification OTP */}
       {step === 2 && (
-        <form onSubmit={handleProceedToPassword} className="flex flex-col gap-3.5">
-          <div className="text-[11px] text-stone-600 dark:text-stone-300 bg-stone-50 dark:bg-stone-900/50 p-2.5 rounded-xl border border-stone-200 dark:border-stone-800 leading-relaxed flex items-start gap-2">
-            <HelpCircle className="w-4 h-4 shrink-0 text-stone-400 mt-0.5" />
-            <span>
-              Enter the code from your email.
-            </span>
-          </div>
-
+        <form onSubmit={handleProceedToPassword} className="flex flex-col gap-3">
           <Input
             label="Verification Code"
             type="text"
@@ -534,7 +520,6 @@ export const ForgotPasswordPage = () => {
             }}
             placeholder="000000"
             icon={KeyRound}
-            helperText="Preserves 6 digits including leading zeros. Valid for 10 minutes."
           />
 
           <div className="flex items-center justify-between text-xs pt-0.5">
@@ -569,7 +554,7 @@ export const ForgotPasswordPage = () => {
             variant="primary"
             size="lg"
             disabled={otp.trim().length !== 6 || loading}
-            className="w-full mt-1 font-semibold shadow-xs justify-center cursor-pointer"
+            className="w-full mt-0.5 font-semibold shadow-xs justify-center cursor-pointer transition-opacity disabled:opacity-55"
             style={{
               backgroundColor: 'var(--brand-accent)',
               color: 'var(--text-on-champagne)',
@@ -582,10 +567,9 @@ export const ForgotPasswordPage = () => {
             <button
               type="button"
               onClick={handleChangeEmail}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold hover:underline cursor-pointer"
+              className="inline-flex items-center text-xs font-semibold hover:underline cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back</span>
             </button>
           </div>
@@ -594,7 +578,7 @@ export const ForgotPasswordPage = () => {
 
       {/* STEP 3: Enter and Confirm New Password */}
       {step === 3 && (
-        <form onSubmit={handleResetPassword} className="flex flex-col gap-3">
+        <form onSubmit={handleResetPassword} className="flex flex-col gap-2.5">
           <PasswordField
             label="New Password"
             value={newPassword}
@@ -632,7 +616,7 @@ export const ForgotPasswordPage = () => {
             size="lg"
             loading={loading}
             disabled={loading || !isPasswordValid || !isPasswordMatch}
-            className="w-full mt-1.5 font-semibold shadow-xs justify-center cursor-pointer"
+            className="w-full mt-1 font-semibold shadow-xs justify-center cursor-pointer transition-opacity disabled:opacity-55"
             style={{
               backgroundColor: 'var(--brand-accent)',
               color: 'var(--text-on-champagne)',
@@ -649,10 +633,9 @@ export const ForgotPasswordPage = () => {
                 setErrorCode(null);
                 setStep(2);
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold hover:underline cursor-pointer"
+              className="inline-flex items-center text-xs font-semibold hover:underline cursor-pointer"
               style={{ color: 'var(--text-secondary)' }}
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back to Code Entry</span>
             </button>
           </div>
@@ -713,7 +696,7 @@ export const ForgotPasswordPage = () => {
       {/* ORIGINAL LAYOUT MODE (Reversible single-card center presentation) */}
       {preferences.layoutStyle === 'original' ? (
         <div
-          className="w-full max-w-md p-5 sm:p-6 rounded-3xl auth-box-enhanced relative z-10 shadow-xl my-auto border"
+          className="w-full max-w-md p-5 sm:p-6 rounded-3xl auth-box-enhanced miljor-fade-up relative z-10 shadow-xl my-auto border"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
@@ -726,7 +709,7 @@ export const ForgotPasswordPage = () => {
         <div
           className={`w-full ${
             preferences.showBrandPanel ? 'max-w-4xl' : 'max-w-md'
-          } rounded-3xl auth-box-enhanced shadow-2xl relative z-10 overflow-hidden transition-all duration-300 my-auto`}
+          } rounded-3xl auth-box-enhanced miljor-fade-up shadow-2xl relative z-10 overflow-hidden transition-all duration-300 my-auto`}
         >
           <div className={`grid ${preferences.showBrandPanel ? 'grid-cols-1 lg:grid-cols-12' : 'grid-cols-1'}`}>
             {/* Left Dedicated Recovery Hero Panel */}
@@ -734,7 +717,7 @@ export const ForgotPasswordPage = () => {
               <AuthHeroPanel
                 pageType="forgot-password"
                 showBackgroundImage={preferences.showBackgroundImage}
-                className="lg:col-span-5 min-h-[280px] lg:min-h-[440px]"
+                className="lg:col-span-5 min-h-[240px] lg:min-h-[400px]"
               />
             )}
 
@@ -742,7 +725,7 @@ export const ForgotPasswordPage = () => {
             <div
               className={`${
                 preferences.showBrandPanel ? 'lg:col-span-7' : 'col-span-1'
-              } p-4 sm:p-6 lg:p-6 xl:p-8 flex flex-col justify-center min-h-[440px]`}
+              } p-4 sm:p-5 lg:p-6 flex flex-col justify-center min-h-[380px]`}
               style={{
                 background: 'var(--bg-auth-form)',
                 boxShadow: 'var(--shadow-auth-form)',

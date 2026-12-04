@@ -24,15 +24,23 @@ import {
   AlertTriangle,
   ArrowLeft,
   Eye,
-  X
+  X,
+  Trash2,
+  Archive,
+  RotateCcw
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 
-export const AdminCatalogPage = () => {
+export const AdminCatalogPage = ({ initialTab = 'requests' }) => {
   const { user, isAuthenticated } = useAuth();
 
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('requests'); // 'requests' | 'families' | 'categories'
+  const [activeTab, setActiveTab] = useState(initialTab); // 'requests' | 'families' | 'categories'
+  const [confirmDelete, setConfirmDelete] = useState(null); // { kind: 'category' | 'family', id, name }
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   const [requests, setRequests] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -224,96 +232,76 @@ export const AdminCatalogPage = () => {
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!confirmDelete) return;
+    try {
+      setSubmittingAction(true);
+      if (confirmDelete.kind === 'category') {
+        await catalogApi.adminDeleteCategory(confirmDelete.id);
+        toast.success(`Category "${confirmDelete.name}" deleted.`);
+      } else {
+        await catalogApi.adminDeleteFamily(confirmDelete.id);
+        toast.success(`Product family "${confirmDelete.name}" deleted.`);
+      }
+      setConfirmDelete(null);
+      await loadAdminCatalogData();
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || 'Cannot delete item because it is referenced. Archive it instead.');
+    } finally {
+      setSubmittingAction(false);
+    }
+  };
+
   const pendingCount = requests.filter(r => ['SUBMITTED', 'UNDER_REVIEW'].includes(r.status)).length;
 
   return (
-    <AppShell title="Admin Catalog Governance & Moderation">
-      <div className="max-w-6xl mx-auto space-y-6">
+    <AppShell title="Catalog Governance">
+      <div className="miljor-fade-up max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {/* Top Header Card */}
-        <Card className="p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl">
-          <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-            <div className="space-y-1.5">
-              <Link
-                to="/admin/suppliers/verification"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                <span>Supplier Verification Queue</span>
-              </Link>
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)]">
-                Catalog &amp; Request Moderation
-              </h1>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Review supplier product requests and manage catalog families and categories.
-              </p>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <div className="px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-center">
-                <span className="text-[10px] text-[var(--text-muted)] block uppercase">Pending Review</span>
-                <span className="text-sm font-bold tabular-nums text-[var(--text-primary)]">{pendingCount}</span>
-              </div>
-              <div className="px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-center">
-                <span className="text-[10px] text-[var(--text-muted)] block uppercase">Families</span>
-                <span className="text-sm font-bold tabular-nums text-[var(--text-primary)]">{families.length}</span>
-              </div>
-              <div className="px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-center">
-                <span className="text-[10px] text-[var(--text-muted)] block uppercase">Categories</span>
-                <span className="text-sm font-bold tabular-nums text-[var(--text-primary)]">{categories.length}</span>
-              </div>
-            </div>
-          </div>
-        </Card>
-
-        {/* Navigation Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveTab('requests')}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-2 cursor-pointer ${
-                activeTab === 'requests'
-                  ? 'bg-[var(--brand-accent)] text-[var(--text-on-champagne)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]'
-              }`}
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div className="space-y-1">
+            <Link
+              to="/admin"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
-              <FileText className="w-4 h-4 shrink-0" />
-              <span>Moderation Queue ({requests.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('families')}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-2 cursor-pointer ${
-                activeTab === 'families'
-                  ? 'bg-[var(--brand-accent)] text-[var(--text-on-champagne)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]'
-              }`}
-            >
-              <Package className="w-4 h-4 shrink-0" />
-              <span>Product Families ({families.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('categories')}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all inline-flex items-center gap-2 cursor-pointer ${
-                activeTab === 'categories'
-                  ? 'bg-[var(--brand-accent)] text-[var(--text-on-champagne)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]'
-              }`}
-            >
-              <Layers className="w-4 h-4 shrink-0" />
-              <span>Categories ({categories.length})</span>
-            </button>
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span>Admin Console</span>
+            </Link>
+            <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)]">
+              {activeTab === 'categories'
+                ? 'Categories'
+                : activeTab === 'families'
+                ? 'Product Families'
+                : 'Catalog Requests'}
+            </h1>
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+              {activeTab === 'categories'
+                ? 'Manage top-level procurement categories'
+                : activeTab === 'families'
+                ? 'Manage canonical product families and allowed pack units'
+                : 'Review supplier requests for new product families'}
+            </p>
           </div>
 
-          <button
-            type="button"
-            onClick={loadAdminCatalogData}
-            className="miljor-btn-primary h-9 text-xs font-semibold inline-flex flex-row items-center justify-center gap-1.5 px-3.5 rounded-lg leading-none whitespace-nowrap cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-            <span>Refresh</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="px-3 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] tabular-nums">
+              {activeTab === 'categories' ? (
+                <>Categories: <strong className="text-[var(--text-primary)]">{categories.length}</strong></>
+              ) : activeTab === 'families' ? (
+                <>Families: <strong className="text-[var(--text-primary)]">{families.length}</strong></>
+              ) : (
+                <>Pending: <strong className="text-[var(--text-primary)]">{pendingCount}</strong></>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={loadAdminCatalogData}
+              className="miljor-btn-outline h-9 text-xs font-semibold inline-flex items-center justify-center gap-1.5 px-3.5 rounded-xl leading-none whitespace-nowrap cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
 
         {loading ? (
@@ -322,7 +310,7 @@ export const AdminCatalogPage = () => {
           <>
             {/* TAB 1: MODERATION QUEUE */}
             {activeTab === 'requests' && (
-              <Card className="p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] space-y-4">
+              <Card className="miljor-tab-panel p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h2 className="text-base font-bold text-[var(--text-primary)]">
@@ -368,17 +356,17 @@ export const AdminCatalogPage = () => {
                               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)]">
                                 {reqItem.request_code}
                               </span>
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-purple-500/10 text-purple-600 dark:text-purple-400">
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-[var(--brand-accent)]/12 text-[var(--brand-accent)] border border-[var(--brand-accent)]/25">
                                 {reqItem.request_type}
                               </span>
-                              <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+                              <span className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full border ${
                                 reqItem.status === 'APPROVED'
-                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                  ? 'miljor-badge-active'
                                   : reqItem.status === 'REJECTED'
-                                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                  ? 'miljor-badge-danger'
                                   : reqItem.status === 'UNDER_REVIEW'
-                                  ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
-                                  : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                  ? 'miljor-badge-info'
+                                  : 'miljor-badge-pending'
                               }`}>
                                 {reqItem.status}
                               </span>
@@ -461,16 +449,16 @@ export const AdminCatalogPage = () => {
 
             {/* TAB 2: PRODUCT FAMILIES */}
             {activeTab === 'families' && (
-              <Card className="p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] space-y-4">
-                <div className="flex items-center justify-between">
+              <Card className="miljor-tab-panel p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-bold text-[var(--text-primary)]">Canonical Product Families</h2>
+                    <h2 className="text-base font-semibold text-[var(--text-primary)]">Product Families</h2>
                     <p className="text-xs text-[var(--text-secondary)]">
-                      Each product family defines allowed measurement units and groups approved physical variants.
+                      Allowed units and approved product groupings
                     </p>
                   </div>
-                  <Button size="sm" onClick={() => setCreateFamilyOpen(true)}>
-                    + Add Product Family
+                  <Button size="sm" icon={Plus} onClick={() => setCreateFamilyOpen(true)} className="rounded-xl text-xs">
+                    Add Family
                   </Button>
                 </div>
 
@@ -478,39 +466,49 @@ export const AdminCatalogPage = () => {
                   {families.map((fam) => (
                     <div
                       key={fam.id}
-                      className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-start justify-between gap-3"
+                      className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col justify-between gap-3"
                     >
                       <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
                             {fam.family_code}
                           </span>
-                          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          <span className="text-[10px] font-semibold text-[var(--brand-accent)]">
                             {fam.category_name}
                           </span>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                            fam.is_active ? 'bg-emerald-500/15 text-emerald-600' : 'bg-rose-500/15 text-rose-500'
+                          <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                            fam.is_active ? 'miljor-badge-active' : 'miljor-badge-pending'
                           }`}>
-                            {fam.is_active ? 'ACTIVE' : 'ARCHIVED'}
+                            {fam.is_active ? 'Active' : 'Archived'}
                           </span>
                         </div>
-                        <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                        <h3 className="text-sm font-semibold text-[var(--text-primary)]">
                           {fam.name}
                         </h3>
-                        <p className="text-xs text-[var(--text-secondary)]">{fam.description}</p>
+                        {fam.description && <p className="text-xs text-[var(--text-secondary)]">{fam.description}</p>}
                         <div className="text-[11px] text-[var(--text-muted)]">
-                          Allowed Units: <strong>{(fam.allowed_pack_units || []).join(', ')}</strong> • Approved Variants: <strong>{fam.approved_variant_count || 0}</strong>
+                          Units: <strong>{(fam.allowed_pack_units || []).join(', ')}</strong> · Variants: <strong>{fam.approved_variant_count || 0}</strong>
                         </div>
                       </div>
 
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleToggleFamilyActive(fam)}
-                        className="text-xs shrink-0"
-                      >
-                        {fam.is_active ? 'Archive' : 'Activate'}
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleFamilyActive(fam)}
+                          className="miljor-btn-outline rounded-xl px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {fam.is_active ? <Archive className="w-3.5 h-3.5" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                          <span>{fam.is_active ? 'Archive' : 'Restore'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete({ kind: 'family', id: fam.id, name: fam.name })}
+                          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 inline-flex items-center gap-1.5 transition-all cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -519,16 +517,16 @@ export const AdminCatalogPage = () => {
 
             {/* TAB 3: CANONICAL CATEGORIES */}
             {activeTab === 'categories' && (
-              <Card className="p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] space-y-4">
-                <div className="flex items-center justify-between">
+              <Card className="miljor-tab-panel p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-bold text-[var(--text-primary)]">Canonical Categories</h2>
+                    <h2 className="text-base font-semibold text-[var(--text-primary)]">Categories</h2>
                     <p className="text-xs text-[var(--text-secondary)]">
-                      Top-level food and beverage procurement categories for Lahore wholesale buyers and suppliers.
+                      Top-level food and commodity categories
                     </p>
                   </div>
-                  <Button size="sm" onClick={() => setCreateCategoryOpen(true)}>
-                    + Add Category
+                  <Button size="sm" icon={Plus} onClick={() => setCreateCategoryOpen(true)} className="rounded-xl text-xs">
+                    Add Category
                   </Button>
                 </div>
 
@@ -536,42 +534,86 @@ export const AdminCatalogPage = () => {
                   {categories.map((cat) => (
                     <div
                       key={cat.id}
-                      className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-start justify-between gap-3"
+                      className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col justify-between gap-3"
                     >
                       <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
                             {cat.category_code}
                           </span>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                            cat.is_active ? 'bg-emerald-500/15 text-emerald-600' : 'bg-rose-500/15 text-rose-500'
+                          <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                            cat.is_active ? 'miljor-badge-active' : 'miljor-badge-pending'
                           }`}>
-                            {cat.is_active ? 'ACTIVE' : 'INACTIVE'}
+                            {cat.is_active ? 'Active' : 'Archived'}
                           </span>
                         </div>
-                        <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                        <h3 className="text-sm font-semibold text-[var(--text-primary)]">
                           {cat.name}
                         </h3>
-                        <p className="text-xs text-[var(--text-secondary)]">{cat.description}</p>
+                        {cat.description && <p className="text-xs text-[var(--text-secondary)]">{cat.description}</p>}
                         <div className="text-[11px] text-[var(--text-muted)]">
-                          Families: <strong>{cat.active_family_count}</strong> • Approved Variants: <strong>{cat.active_variant_count}</strong>
+                          Families: <strong>{cat.active_family_count}</strong> · Variants: <strong>{cat.active_variant_count}</strong>
                         </div>
                       </div>
 
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleToggleCategoryActive(cat)}
-                        className="text-xs shrink-0"
-                      >
-                        {cat.is_active ? 'Deactivate' : 'Activate'}
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleCategoryActive(cat)}
+                          className="miljor-btn-outline rounded-xl px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {cat.is_active ? <Archive className="w-3.5 h-3.5" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                          <span>{cat.is_active ? 'Archive' : 'Restore'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete({ kind: 'category', id: cat.id, name: cat.name })}
+                          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 inline-flex items-center gap-1.5 transition-all cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
               </Card>
             )}
           </>
+        )}
+
+        {/* CONFIRM SAFE DELETE MODAL */}
+        {confirmDelete && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <Card className="w-full max-w-md p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-4">
+              <div className="space-y-1">
+                <h3 className="text-base font-semibold text-[var(--text-primary)]">
+                  Delete {confirmDelete.kind === 'category' ? 'Category' : 'Product Family'}?
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  <strong>{confirmDelete.name}</strong> will be permanently removed if no products, SKUs, or requests reference it. Otherwise, archive it instead.
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={submittingAction}
+                  onClick={() => setConfirmDelete(null)}
+                  className="miljor-btn-outline rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={submittingAction}
+                  onClick={handleConfirmDelete}
+                  className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {submittingAction ? 'Deleting...' : 'Confirm Delete'}
+                </button>
+              </div>
+            </Card>
+          </div>
         )}
 
         {/* REJECT REQUEST MODAL */}

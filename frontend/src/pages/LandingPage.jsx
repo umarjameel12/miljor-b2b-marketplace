@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, ChevronLeft, ChevronRight, ShoppingBag, Truck, ShieldCheck, Layers, Menu, X, ArrowUpRight, FileText, Store, ChevronDown, LogIn, UserPlus, User, UserRound } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, ShoppingBag, Truck, ShieldCheck, Layers, Menu, X, ArrowUpRight, FileText, Store, ChevronDown, LogIn, UserPlus, User, UserRound, Phone, Mail, MapPin } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { ThemeSelector } from '../components/ui/ThemeSelector';
@@ -10,6 +10,9 @@ import { poolsApi } from '../api/pools';
 import riceImage from '../assets/premium_rice_sack.jpg';
 import riceHero from '../assets/hero/miljor-rice-hero-light.png';
 import chanaDalImage from '../assets/landing/miljor-chana-dal-premium.webp';
+import cookingOilHero from '../assets/landing/miljor-cooking-oil-hero.jpg';
+import flourMillingHero from '../assets/landing/miljor-flour-milling-hero.jpg';
+import sugarSweetenersHero from '../assets/landing/miljor-sugar-sweeteners-hero.jpg';
 
 /**
  * Public-only landing page. Authenticated procurement pages retain AppShell.
@@ -18,22 +21,34 @@ import chanaDalImage from '../assets/landing/miljor-chana-dal-premium.webp';
  */
 const COMMODITIES = [
   {
-    title: 'Rice & grains',
+    title: 'Grains & Rice',
     subtitle: 'Basmati and everyday staples',
     image: riceImage,
-    alt: 'Premium rice packaged for wholesale food supply',
+    alt: 'Premium Basmati rice packaged for wholesale food supply',
   },
   {
-    title: 'Wheat & flour',
-    subtitle: 'Everyday supplies for busy kitchens',
-    image: 'https://unsplash.com/photos/KMDGu1blGi8/download?force=true&w=1200',
-    alt: 'Golden wheat heads and grain texture',
+    title: 'Cooking Oils & Ghee',
+    subtitle: 'Refined cooking oil and commercial tins',
+    image: cookingOilHero,
+    alt: 'Commercial cooking oil bottle and tin for food-service kitchens',
   },
   {
-    title: 'Cooking oil',
-    subtitle: 'Everyday kitchen essentials',
-    image: 'https://images.pexels.com/photos/3737651/pexels-photo-3737651.jpeg?auto=compress&cs=tinysrgb&w=1200',
-    alt: 'Unbranded clear glass bottle of golden cooking oil against a neutral backdrop',
+    title: 'Flour & Milling Products',
+    subtitle: 'Fine-milled wheat atta and bakery flour',
+    image: flourMillingHero,
+    alt: 'Wholesale burlap sack of fine milled wheat flour with golden wheat stalks',
+  },
+  {
+    title: 'Pulses & Legumes',
+    subtitle: 'Bold-grain chana dal and commercial lentils',
+    image: chanaDalImage,
+    alt: 'Selected commercial chana dal in wholesale packaging',
+  },
+  {
+    title: 'Sugar & Sweeteners',
+    subtitle: 'Bulk refined cane sugar and pantry staples',
+    image: sugarSweetenersHero,
+    alt: 'Wholesale woven sack and brass scoop overflowing with crystal cane sugar',
   },
 ];
 
@@ -105,15 +120,13 @@ function CommoditySlide({ item, active }) {
       <img
         src={item.image}
         alt={item.alt}
-        className="absolute inset-0 h-full w-full object-cover object-center"
+        className={`absolute inset-0 h-full w-full object-cover object-center ${
+          active ? 'miljor-hero-kenburns' : ''
+        }`}
         loading={active ? 'eager' : 'lazy'}
         onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = riceHero; }}
       />
-      <div data-miljor-hero-shade="v2" className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(6,30,24,0.06), rgba(6,30,24,0.08) 35%, rgba(6,30,24,0.78))' }} />
-      <div data-miljor-caption-upgrade="v2" className="absolute bottom-0 left-0 right-0 p-7 sm:p-10 text-[#F9F4E9]">
-        <h3 className="font-sans text-3xl sm:text-4xl font-semibold tracking-tight">{item.title}</h3>
-        <p className="mt-2 text-sm text-[#E9E2D5]">{item.subtitle}</p>
-      </div>
+      <div className="miljor-full-hero-scrim absolute inset-0" />
     </div>
   );
 }
@@ -171,7 +184,7 @@ export const LandingPage = () => {
 
   useEffect(() => {
     if (paused || (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) return undefined;
-    const timer = setInterval(() => setSlide((index) => (index + 1) % COMMODITIES.length), 5000);
+    const timer = setInterval(() => setSlide((index) => (index + 1) % COMMODITIES.length), 3000);
     return () => clearInterval(timer);
   }, [paused]);
 
@@ -261,41 +274,51 @@ export const LandingPage = () => {
   return (
     <div ref={miljorV6RootRef} id="top" className="miljor-public-landing miljor-premium-landing min-h-screen font-sans" style={{ background: 'var(--bg-dashboard)', color: 'var(--text-primary)' }}>
 
-      <style>{`/* MILJOR HERO CAPTION DIRECT V2 */
-        #top#top.miljor-public-landing .miljor-commodity-frame [data-miljor-hero-shade="v2"] {
-          background: linear-gradient(180deg, rgba(9,29,23,.03) 0%, rgba(8,28,22,.13) 37%, rgba(8,30,23,.64) 69%, rgba(6,24,19,.93) 100%) !important;
+      <style>{`/* MILJOR FULL HERO SCRIM & CONTRAST — THEME-AWARE */
+        #top.miljor-public-landing .miljor-full-hero-scrim {
+          background:
+            linear-gradient(96deg, rgba(250, 247, 240, 0.92) 0%, rgba(250, 247, 240, 0.72) 38%, rgba(250, 247, 240, 0.14) 68%, rgba(250, 247, 240, 0) 100%),
+            linear-gradient(180deg, rgba(250, 247, 240, 0.10) 0%, rgba(250, 247, 240, 0) 45%, rgba(250, 247, 240, 0.16) 100%);
         }
-        #top#top.miljor-public-landing .miljor-commodity-frame [data-miljor-caption-upgrade="v2"] h3 {
-          font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif !important;
-          font-size: clamp(1.9rem,3.1vw,2.6rem) !important;
-          font-weight: 760 !important;
-          letter-spacing: -.047em !important;
-          line-height: 1.14 !important;
-          color: #fffaf0 !important;
-          -webkit-text-fill-color: #fffaf0 !important;
-          text-shadow: 0 2px 16px rgba(0,0,0,.6) !important;
+        html.dark #top.miljor-public-landing .miljor-full-hero-scrim {
+          background:
+            linear-gradient(96deg, rgba(3, 20, 15, 0.92) 0%, rgba(4, 24, 18, 0.66) 44%, rgba(4, 24, 18, 0.18) 80%, rgba(4, 24, 18, 0.08) 100%),
+            linear-gradient(180deg, rgba(2, 16, 12, 0.20) 0%, rgba(2, 16, 12, 0.06) 48%, rgba(2, 16, 12, 0.52) 100%);
         }
-        #top#top.miljor-public-landing .miljor-commodity-frame [data-miljor-caption-upgrade="v2"] p {
-          font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif !important;
-          font-size: clamp(.85rem,1.15vw,.96rem) !important;
-          font-weight: 560 !important;
-          letter-spacing: .005em !important;
-          line-height: 1.55 !important;
-          color: #eddfc3 !important;
-          -webkit-text-fill-color: #eddfc3 !important;
-          text-shadow: 0 1px 11px rgba(0,0,0,.68) !important;
+        #top.miljor-public-landing .miljor-hero-buy {
+          color: #07271e !important;
+          -webkit-text-fill-color: #07271e !important;
+          text-shadow: 0 1px 18px rgba(250, 247, 240, 0.55);
         }
-        html.dark #top#top.miljor-public-landing .miljor-commodity-frame [data-miljor-hero-shade="v2"] {
-          background: linear-gradient(180deg, rgba(2,22,16,.06) 0%, rgba(4,29,21,.20) 37%, rgba(2,26,19,.75) 70%, rgba(2,20,15,.98) 100%) !important;
+        html.dark #top.miljor-public-landing .miljor-hero-buy {
+          color: #FFFDF7 !important;
+          -webkit-text-fill-color: #FFFDF7 !important;
+          text-shadow: 0 4px 24px rgba(2, 18, 13, 0.72);
         }
-        html.dark #top#top.miljor-public-landing .miljor-commodity-frame [data-miljor-caption-upgrade="v2"] h3 {
-          color: #fff9e9 !important;
-          -webkit-text-fill-color: #fff9e9 !important;
-          text-shadow: 0 3px 18px rgba(0,0,0,.72) !important;
+        #top.miljor-public-landing .miljor-hero-together {
+          background: none !important;
+          -webkit-background-clip: border-box !important;
+          background-clip: border-box !important;
+          color: #94681c !important;
+          -webkit-text-fill-color: #94681c !important;
         }
-        html.dark #top#top.miljor-public-landing .miljor-commodity-frame [data-miljor-caption-upgrade="v2"] p {
-          color: #e8cb92 !important;
-          -webkit-text-fill-color: #e8cb92 !important;
+        html.dark #top.miljor-public-landing .miljor-hero-together {
+          background: none !important;
+          color: #E8C988 !important;
+          -webkit-text-fill-color: #E8C988 !important;
+        }
+        @keyframes miljorHeroKenBurns {
+          0% { transform: scale(1) translate3d(0, 0, 0); }
+          100% { transform: scale(1.065) translate3d(-1%, -0.6%, 0); }
+        }
+        #top.miljor-public-landing .miljor-hero-kenburns {
+          animation: miljorHeroKenBurns 6.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+          will-change: transform;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          #top.miljor-public-landing .miljor-hero-kenburns {
+            animation: none !important;
+          }
         }
       `}</style>
       <header className="landing-topbar landing-premium-topbar sticky top-0 z-50 backdrop-blur-xl" style={{ backgroundColor: 'var(--landing-header-bg)', color: 'var(--text-primary)' }}>
@@ -403,51 +426,72 @@ export const LandingPage = () => {
       </header>
 
       <main>
-        <section className="landing-premium-hero mx-auto grid max-w-7xl grid-cols-1 items-center gap-9 px-5 pb-14 pt-10 sm:px-8 md:pt-14 lg:grid-cols-2 lg:gap-14 lg:px-10 lg:pb-12">
-          <div className="max-w-xl">
-            <span className="landing-tagline inline-flex items-center rounded-full border px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.17em]" style={{ borderColor: 'var(--border-default)', color: 'var(--brand-accent)' }}>Mil Kar Khareedo, Behtar Pao</span>
-            <h1 data-miljor-headline-v7="restored" className="landing-display mt-7 text-[clamp(2.75rem,5.1vw,5.1rem)] font-semibold leading-[1.07] tracking-[-0.055em]" data-miljor-hero-fix="v4">
-              Buy Better<span className="landing-display-gradient block" style={{ color: 'var(--brand-accent)', lineHeight: 1.18, paddingBottom: '0.16em', overflow: 'visible' }}>Together</span>
-            </h1>
-            <p data-miljor-description-v7="restored" className="mt-6 max-w-md text-sm leading-7 sm:text-base" style={{ color: 'var(--text-secondary)' }}>
-              Wholesale procurement, made easier for growing food businesses.
-            </p>
-            <div className="mt-9 flex flex-wrap gap-3">
-              {(() => {
-                const shineCls = typeof window !== 'undefined' && window.localStorage?.getItem('miljor_cta_shine') === 'off' ? '' : 'miljor-cta-shine';
-                return (
-                  <>
-                    <button type="button"
-                      onClick={scrollToPools}
-                      className={`landing-gradient-cta ${shineCls} inline-flex items-center justify-center rounded-full px-6 py-3 text-sm font-semibold`}
-                      style={buttonGold}>
-                      Explore Pools
-                    </button>
-                    <Link to={requestQuoteDestination} state={quoteState} className={`landing-gradient-cta ${shineCls ? `${shineCls} miljor-cta-shine--delayed` : ''} inline-flex items-center justify-center rounded-full px-6 py-3 text-sm font-semibold`} style={buttonGold}>Request a Quote</Link>
-                  </>
-                );
-              })()}
-            </div>
+        {/* Full-Width, Above-the-Fold Hero Image Slider (Landing Page Only) */}
+        <section
+          className="miljor-full-hero relative w-full overflow-hidden h-[calc(100dvh-4.25rem)] min-h-[520px] flex items-center border-b"
+          style={{
+            borderColor: 'var(--border-subtle)',
+            backgroundColor: isDark ? '#061d17' : '#F4EFE4',
+          }}
+          onMouseEnter={() => setPaused(true)}
+          onMouseLeave={() => setPaused(false)}
+          onFocusCapture={() => setPaused(true)}
+          onBlurCapture={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setPaused(false);
+          }}
+        >
+          {/* Background Commodity Slides */}
+          <div className="absolute inset-0">
+            {COMMODITIES.map((item, index) => (
+              <CommoditySlide key={item.title} item={item} active={index === slide} />
+            ))}
           </div>
 
-          <div className="relative">
-            <div className="miljor-commodity-frame landing-premium-image relative aspect-[5/4] overflow-hidden rounded-[1.75rem] border shadow-2xl sm:aspect-[6/5]" style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)' }}
-              onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}
-              onFocusCapture={() => setPaused(true)} onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPaused(false); }}>
-              {COMMODITIES.map((item, index) => <CommoditySlide key={item.title} item={item} active={index === slide} />)}
-              
-              <div className="absolute right-5 bottom-6 z-20 flex gap-2">
-                <button type="button" aria-label="Previous commodity" onClick={() => changeSlide(-1)} className="grid h-9 w-9 place-items-center rounded-full border border-white/40 bg-black/30 text-white backdrop-blur-md hover:bg-black/50"><ChevronLeft size={18} /></button>
-                <button type="button" aria-label="Next commodity" onClick={() => changeSlide(1)} className="grid h-9 w-9 place-items-center rounded-full border border-white/40 bg-black/30 text-white backdrop-blur-md hover:bg-black/50"><ChevronRight size={18} /></button>
+          {/* Foreground Copy & CTAs */}
+          <div className="relative z-20 mx-auto w-full max-w-7xl px-5 py-10 sm:px-8 lg:px-10">
+            <div className="max-w-xl miljor-fade-up">
+              <span className="landing-tagline inline-flex items-center rounded-full border px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.17em]" style={{ borderColor: 'var(--border-default)', color: 'var(--brand-accent)' }}>
+                Mil Kar Khareedo, Behtar Pao
+              </span>
+              <h1 data-miljor-headline-v7="restored" className="miljor-hero-buy landing-display mt-7 text-[clamp(2.75rem,5.1vw,5.1rem)] font-semibold leading-[1.07] tracking-[-0.055em]" data-miljor-hero-fix="v4">
+                Buy Better<span className="miljor-hero-together landing-display-gradient block" style={{ lineHeight: 1.18, paddingBottom: '0.16em', overflow: 'visible' }}>Together</span>
+              </h1>
+              <p data-miljor-description-v7="restored" className="mt-6 max-w-md text-sm leading-7 sm:text-base" style={{ color: 'var(--text-secondary)' }}>
+                Wholesale procurement, made easier for growing food businesses.
+              </p>
+              <div className="mt-8 flex flex-wrap gap-3">
+                {(() => {
+                  const shineCls =
+                    typeof window !== 'undefined' && window.localStorage?.getItem('miljor_cta_shine') === 'off'
+                      ? ''
+                      : 'miljor-cta-shine';
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={scrollToPools}
+                        className={`landing-gradient-cta ${shineCls} inline-flex items-center justify-center rounded-full px-6 py-3 text-sm font-semibold cursor-pointer`}
+                        style={buttonGold}
+                      >
+                        Explore Pools
+                      </button>
+                      <Link
+                        to={requestQuoteDestination}
+                        state={quoteState}
+                        className={`landing-gradient-cta ${shineCls ? `${shineCls} miljor-cta-shine--delayed` : ''} inline-flex items-center justify-center rounded-full px-6 py-3 text-sm font-semibold`}
+                        style={buttonGold}
+                      >
+                        Request a Quote
+                      </Link>
+                    </>
+                  );
+                })()}
               </div>
-            </div>
-            <div className="mt-4 flex justify-center gap-2" role="group" aria-label="Choose commodity slide">
-              {COMMODITIES.map((item, index) => <button key={item.title} type="button" aria-label={'Show ' + item.title} aria-current={index === slide ? 'true' : undefined} onClick={() => setSlide(index)} className="h-1.5 rounded-full transition-all" style={{ width: index === slide ? 34 : 12, backgroundColor: index === slide ? 'var(--brand-accent)' : 'var(--border-default)' }} />)}
             </div>
           </div>
         </section>
 
-        <section id="live-pools" className="landing-premium-pools mx-auto max-w-7xl scroll-mt-24 px-5 pt-8 pb-12 sm:px-8 sm:pt-10 sm:pb-14 lg:px-10">
+        <section id="live-pools" className="landing-premium-pools mx-auto max-w-7xl scroll-mt-24 px-5 pb-12 sm:px-8 sm:pb-14 lg:px-10" style={{ marginTop: 'clamp(2rem, 4vw, 3.5rem)', paddingTop: 'clamp(3.5rem, 6vw, 5rem)' }}>
           <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
             <div>
               <p className="landing-eyebrow text-[11px] font-semibold uppercase tracking-[0.19em]">Supplier-led procurement</p>
@@ -536,7 +580,7 @@ export const LandingPage = () => {
                     { icon: Layers, title: 'Buy collectively', text: 'Join available pools and view quantity-based pricing.' },
                     { icon: ShieldCheck, title: 'Purchase clearly', text: 'See terms before you confirm and pay.' },
                     { icon: Truck, title: 'Stay informed', text: 'Follow delivery progress and confirm receipt.' },
-                  ].map((item) => <div key={item.title} className="landing-benefit-item flex items-center gap-4 rounded-2xl border p-4 sm:p-5" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}>
+                  ].map((item) => <div key={item.title} className="landing-benefit-item miljor-card-lift flex items-center gap-4 rounded-2xl border p-4 sm:p-5" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-card)' }}>
                     <span className="shrink-0 rounded-xl border p-3" style={{ borderColor: 'var(--border-default)', color: 'var(--landing-accent-text)' }}><item.icon size={18} /></span>
                     <div><h3 className="landing-section-title text-sm font-semibold">{item.title}</h3><p className="mt-1 text-xs leading-5" style={{ color: 'var(--text-secondary)' }}>{item.text}</p></div>
                   </div>)}
@@ -547,9 +591,68 @@ export const LandingPage = () => {
         </section>
       </main>
 
-      <footer className="border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-        <div className="mx-auto max-w-7xl px-5 py-6 text-center text-xs sm:px-8" style={{ color: 'var(--text-secondary)' }}>
-          © {new Date().getFullYear()} MilJor · Mil Kar Khareedo, Behtar Pao.
+      <footer
+        className="border-t backdrop-blur-md transition-colors duration-200"
+        style={{
+          borderColor: isDark ? 'rgba(180, 212, 195, 0.12)' : 'rgba(139, 102, 34, 0.14)',
+          backgroundColor: isDark ? 'rgba(7, 42, 33, 0.88)' : 'rgba(255, 251, 244, 0.88)',
+        }}
+      >
+        <div className="mx-auto max-w-7xl px-5 py-6 sm:px-8 lg:px-10">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            {/* Editorial Brand & About Us */}
+            <div className="flex items-start sm:items-center gap-4 min-w-0">
+              <div className="shrink-0">
+                <Logo variant="monogram" size="sm" />
+              </div>
+              <div
+                className="hidden sm:block h-7 w-px shrink-0"
+                style={{ backgroundColor: isDark ? 'rgba(200, 178, 118, 0.22)' : 'rgba(139, 102, 34, 0.20)' }}
+              />
+              <div className="min-w-0 space-y-0.5">
+                <p
+                  className="text-[10px] font-semibold uppercase tracking-[0.18em]"
+                  style={{ color: isDark ? '#E4C585' : '#9b7328' }}
+                >
+                  About MilJor
+                </p>
+                <p
+                  className="text-xs leading-5 max-w-lg"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Lahore&apos;s B2B collective food procurement marketplace connecting kitchens, caterers, and retailers directly with verified wholesale mills.
+                </p>
+              </div>
+            </div>
+
+            {/* Minimal Contact Strip (matching previous clean inline layout) */}
+            <div className="flex flex-wrap items-center gap-4 text-[11px] font-medium shrink-0">
+              <a
+                href="tel:+923164100538"
+                className="inline-flex items-center gap-1.5 tabular-nums transition-colors hover:text-[var(--brand-accent)]"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                <Phone size={12} style={{ color: 'var(--landing-accent-text)' }} />
+                <span>+923164100538</span>
+              </a>
+              <a
+                href="tel:+923066805019"
+                className="inline-flex items-center gap-1.5 tabular-nums transition-colors hover:text-[var(--brand-accent)]"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                <Phone size={12} style={{ color: 'var(--landing-accent-text)' }} />
+                <span>+923066805019</span>
+              </a>
+              <a
+                href="mailto:miljorofficial@gmail.com"
+                className="inline-flex items-center gap-1.5 transition-colors hover:text-[var(--brand-accent)]"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                <Mail size={12} style={{ color: 'var(--landing-accent-text)' }} />
+                <span>miljorofficial@gmail.com</span>
+              </a>
+            </div>
+          </div>
         </div>
       </footer>
     </div>

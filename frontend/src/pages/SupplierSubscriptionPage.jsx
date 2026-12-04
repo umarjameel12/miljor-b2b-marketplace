@@ -137,10 +137,14 @@ export const SupplierSubscriptionPage = () => {
   // Handle return from Safepay checkout (?payment_status=verify&tracker=... or cancelled)
   useEffect(() => {
     if (!token) return;
-    const paymentStatus = searchParams.get('payment_status');
-    const tracker = searchParams.get('tracker');
-    const orderCode = searchParams.get('order_code');
-    if (!paymentStatus) return;
+    const rawPaymentStatus = searchParams.get('payment_status') || '';
+    const paymentStatus = rawPaymentStatus.split('?')[0];
+    const rawTracker = searchParams.get('tracker') || searchParams.get('beacon') || '';
+    const trackerMatch = rawTracker.match(/track_[A-Za-z0-9-]+/i);
+    const tracker = trackerMatch ? trackerMatch[0] : '';
+    const rawOrderCode = searchParams.get('order_code') || '';
+    const orderCode = rawOrderCode.split('?')[0];
+    if (!paymentStatus && !tracker) return;
 
     const handleReturn = async () => {
       try {
@@ -201,6 +205,7 @@ export const SupplierSubscriptionPage = () => {
       } catch (err) {
         toast.error(err.message);
       } finally {
+        setProcessingMessage('');
         setVerifyingTracker(false);
         setSearchParams({}, { replace: true });
       }
@@ -371,23 +376,32 @@ export const SupplierSubscriptionPage = () => {
 
   return (
     <AppShell title="Supplier Subscription">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full min-w-0 overflow-x-hidden space-y-8">
+      <div className="miljor-fade-up max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full min-w-0 overflow-x-hidden space-y-6">
         {/* Header */}
-        <div className="text-center max-w-3xl mx-auto space-y-2">
-          <span className="miljor-section-kicker text-xs uppercase tracking-wider font-semibold block">
-            Supplier Subscription &amp; Family Entitlements
-          </span>
-          <h1 className="text-2xl sm:text-3xl font-serif font-bold text-[var(--text-primary)]">
-            Scale Your Wholesale Food Distribution
-          </h1>
-          <p className="text-sm text-[var(--text-secondary)]">
-            Monthly plans billed in PKR via Safepay. Transaction fees apply separately per settled order.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)]">
+              Subscription
+            </h1>
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1">
+              Manage your plan, active product family quota, and Safepay billing
+            </p>
+          </div>
+          {!loading && !loadError && (
+            <button
+              type="button"
+              onClick={loadSubscriptionData}
+              className="miljor-btn-outline rounded-xl px-3.5 py-2 text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              <span>Refresh</span>
+            </button>
+          )}
         </div>
 
         {/* Loading / Error State — never silently pretend STARTER on API failure */}
         {loading ? (
-          <div className="max-w-xl mx-auto p-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-center text-sm text-[var(--text-secondary)]">
+          <div className="p-8 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-center text-xs text-[var(--text-secondary)]">
             Loading live subscription plans &amp; entitlements...
           </div>
         ) : loadError ? (
@@ -410,7 +424,7 @@ export const SupplierSubscriptionPage = () => {
           <>
             {/* Processing / Expiry / Pending / Admin Approval Banners */}
             {processingMessage && (
-              <div role="status" className="max-w-3xl mx-auto p-4 rounded-2xl border border-[var(--brand-accent)] bg-[var(--bg-surface)] flex items-start gap-3 text-xs">
+              <div role="status" className="p-4 rounded-2xl border border-[var(--brand-accent)]/50 bg-[var(--bg-surface)] flex items-start gap-3 text-xs">
                 <RefreshCw className="w-4 h-4 text-[var(--brand-accent)] shrink-0 mt-0.5 animate-spin" />
                 <div className="min-w-0">
                   <p className="font-semibold text-[var(--text-primary)]">Payment Processing</p>
@@ -420,64 +434,62 @@ export const SupplierSubscriptionPage = () => {
             )}
 
             {subscription?.subscription_status === 'PAID_PENDING' && (
-              <div className="max-w-3xl mx-auto p-4 rounded-2xl border border-[var(--brand-accent)] bg-[var(--bg-surface)] flex items-start gap-3 text-xs">
+              <div className="p-4 rounded-2xl border border-[var(--brand-accent)]/50 bg-[var(--bg-surface)] flex items-start gap-3 text-xs">
                 <CheckCircle2 className="w-4 h-4 text-[var(--brand-accent)] shrink-0 mt-0.5" />
                 <div>
                   <p className="font-semibold text-[var(--text-primary)]">
-                    Safepay Payment Verified — Pending Admin Approval
+                    Safepay Payment Verified · Pending Admin Approval
                   </p>
                   <p className="text-[var(--text-secondary)] mt-0.5">
-                    Your payment has been verified with Safepay. Paid entitlements will activate once an administrator reviews and approves the upgrade.
+                    Your payment is verified. Paid entitlements activate once an administrator approves the upgrade.
                   </p>
                 </div>
               </div>
             )}
 
             {subscription?.is_expired && (
-              <div className="max-w-3xl mx-auto p-4 rounded-2xl border border-amber-400/50 bg-[var(--bg-surface)] flex items-start gap-3 text-xs">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="p-4 rounded-2xl border border-amber-400/50 bg-[var(--bg-surface)] flex items-start gap-3 text-xs">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                 <div>
                   <p className="font-semibold text-[var(--text-primary)]">
-                    Your {subscription.configured_plan} subscription has expired.
+                    Your {subscription.configured_plan} subscription has expired
                   </p>
                   <p className="text-[var(--text-secondary)] mt-0.5">
-                    Account entitlements reverted to Starter limits (4 families, 3% fee). Renew via Safepay below.
+                    Entitlements reverted to Starter limits (4 families, 3% fee). Renew via Safepay below.
                   </p>
                 </div>
               </div>
             )}
 
             {(pendingCheckout?.payment || latestPendingPayment) && (
-              <div className="max-w-3xl mx-auto p-4 rounded-2xl border border-[var(--brand-accent)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="p-4 rounded-2xl border border-[var(--brand-accent)]/50 bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div className="flex items-start gap-2.5">
                   <Clock className="w-4 h-4 text-[var(--brand-accent)] shrink-0 mt-0.5" />
                   <div>
                     <p className="font-semibold text-[var(--text-primary)]">
-                      Pending Safepay Checkout ({(pendingCheckout?.payment || latestPendingPayment).plan_code} — PKR{' '}
-                      {Number((pendingCheckout?.payment || latestPendingPayment).amount_pkr).toLocaleString()})
+                      Pending Safepay Checkout · {(pendingCheckout?.payment || latestPendingPayment).plan_code} · PKR{' '}
+                      {Number((pendingCheckout?.payment || latestPendingPayment).amount_pkr).toLocaleString()}
                     </p>
-                    <p className="text-[var(--text-secondary)]">
-                      Order {(pendingCheckout?.payment || latestPendingPayment).order_code} · Complete payment on Safepay, then verify status.
+                    <p className="text-[var(--text-muted)]">
+                      Order {(pendingCheckout?.payment || latestPendingPayment).order_code} · Complete payment on Safepay, then verify.
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  {(pendingCheckout?.payment || latestPendingPayment) && (
-                    <button
-                      type="button"
-                      disabled={resumingCheckout || verifyingTracker}
-                      onClick={() => handleResumeCheckout(pendingCheckout?.payment || latestPendingPayment)}
-                      className="miljor-btn-primary inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold leading-none whitespace-nowrap cursor-pointer disabled:opacity-50"
-                    >
-                      <span>{resumingCheckout ? 'Checking Safepay...' : 'Open Safepay'}</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={resumingCheckout || verifyingTracker}
+                    onClick={() => handleResumeCheckout(pendingCheckout?.payment || latestPendingPayment)}
+                    className="miljor-btn-outline inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold leading-none whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    <span>{resumingCheckout ? 'Checking...' : 'Open Safepay'}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </button>
                   <button
                     type="button"
                     disabled={verifyingTracker || resumingCheckout}
                     onClick={() => handleVerifyPending(pendingCheckout?.payment || latestPendingPayment)}
-                    className="landing-gradient-cta px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    className="landing-gradient-cta px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
                     {verifyingTracker ? 'Verifying...' : 'Verify Payment'}
                   </button>
@@ -485,34 +497,42 @@ export const SupplierSubscriptionPage = () => {
               </div>
             )}
 
-            {/* Current status summary */}
+            {/* Compact Current Status Bar */}
             {subscription && (
-              <div className="max-w-2xl mx-auto p-4 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div>
-                  <span className="text-[var(--text-secondary)]">Current Plan: </span>
-                  <span className="font-bold text-[var(--text-primary)]">
-                    {subscription.plan_name} ({subscription.plan_code})
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-5 py-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-[var(--text-muted)]">Current plan</span>
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {subscription.plan_name}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                    {Number(subscription.transaction_fee_pct)}% fee
                   </span>
                   {subscription.current_period_end && !subscription.is_expired && (
-                    <span className="text-[var(--text-muted)] ml-2">
+                    <span className="text-[var(--text-muted)]">
                       · Renews {new Date(subscription.current_period_end).toLocaleDateString()}
                     </span>
                   )}
                 </div>
-                <div>
-                  <span className="text-[var(--text-secondary)]">Families: </span>
-                  <span className="font-bold text-[var(--text-primary)]">
+
+                <div className="flex items-center gap-3">
+                  <span className="text-[var(--text-muted)]">Family quota</span>
+                  <div className="w-24 h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[var(--brand-accent)] transition-all"
+                      style={{ width: `${maxFamilies > 0 ? Math.min(100, Math.round((usedFamilies / maxFamilies) * 100)) : 0}%` }}
+                    />
+                  </div>
+                  <span className="font-semibold tabular-nums text-[var(--text-primary)]">
                     {usedFamilies} / {maxFamilies}
                   </span>
-                  <span className="text-[var(--text-muted)] ml-1.5">
-                    ({remainingSlots} slots left · {Number(subscription.transaction_fee_pct)}% fee)
-                  </span>
+                  <span className="text-[var(--text-muted)]">({remainingSlots} left)</span>
                 </div>
               </div>
             )}
 
             {/* Live Pricing Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
               {plans.map((p) => {
                 const visual = PLAN_VISUALS[p.plan_code] || PLAN_VISUALS.STARTER;
                 const Icon = visual.icon;
@@ -524,42 +544,44 @@ export const SupplierSubscriptionPage = () => {
                 return (
                   <div
                     key={p.plan_code}
-                    className={`relative min-w-0 rounded-3xl p-5 sm:p-7 border transition-all duration-200 flex flex-col justify-between bg-[var(--bg-surface)] ${
+                    className={`min-w-0 rounded-2xl p-5 sm:p-6 border transition-all duration-200 flex flex-col justify-between bg-[var(--bg-surface)] ${
                       isCurrent
-                        ? 'border-[var(--brand-accent)] ring-2 ring-[var(--brand-accent)]/20 shadow-md'
-                        : 'border-[var(--border-default)]'
+                        ? 'border-[var(--brand-accent)]/70 ring-1 ring-[var(--brand-accent)]/25'
+                        : 'border-[var(--border-subtle)] hover:border-[var(--border-default)]'
                     }`}
                   >
-                    {visual.popular && !isCurrent && (
-                      <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full text-[11px] font-bold bg-[var(--brand-accent)] text-[#17332a] shadow-xs flex items-center gap-1">
-                        <Sparkles className="w-3 h-3" /> Most Popular
-                      </div>
-                    )}
-                    {isCurrent && (
-                      <div className="miljor-badge-verified absolute -top-3.5 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full text-[11px] font-bold border shadow-xs">
-                        Current Plan
-                      </div>
-                    )}
-
                     <div>
-                      <div className="flex items-center justify-between mb-4">
-                        <div className="p-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                          <Icon className="w-5 h-5 text-emerald-800 dark:text-champagne" />
+                      <div className="flex items-start justify-between gap-2 mb-4 min-h-[3.75rem]">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <div className="p-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] shrink-0">
+                            <Icon className="w-4 h-4 text-[var(--brand-accent)]" />
+                          </div>
+                          <div className="min-w-0">
+                            <h3 className="text-base font-semibold text-[var(--text-primary)] leading-snug">
+                              {p.name}
+                            </h3>
+                            <span className="text-[11px] text-[var(--text-muted)] block mt-0.5">
+                              {feePct}% transaction fee
+                            </span>
+                          </div>
                         </div>
-                        <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                          {feePct}% Transaction Fee
-                        </span>
+                        {isCurrent ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold border miljor-badge-active shrink-0">
+                            Active
+                          </span>
+                        ) : visual.popular ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold border miljor-badge-active shrink-0">
+                            Popular
+                          </span>
+                        ) : null}
                       </div>
 
-                      <h3 className="text-xl font-serif font-bold text-[var(--text-primary)] mb-1">
-                        {p.name}
-                      </h3>
-                      <p className="text-xs text-[var(--text-secondary)] mb-5 min-h-[2.25rem]">
+                      <p className="text-xs text-[var(--text-secondary)] leading-relaxed mb-5 min-h-[2.75rem]">
                         {visual.tagline}
                       </p>
 
-                      <div className="flex items-baseline gap-1.5 mb-6">
-                        <span className="text-3xl font-serif font-bold text-[var(--text-primary)]">
+                      <div className="flex items-baseline gap-1.5 mb-5">
+                        <span className="text-2xl sm:text-3xl font-semibold tabular-nums text-[var(--text-primary)]">
                           {monthlyPrice === 0 ? 'PKR 0' : `PKR ${monthlyPrice.toLocaleString()}`}
                         </span>
                         <span className="text-xs text-[var(--text-muted)]">
@@ -567,14 +589,14 @@ export const SupplierSubscriptionPage = () => {
                         </span>
                       </div>
 
-                      <div className="border-t border-[var(--border-subtle)] pt-5 mb-6">
-                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-3">
-                          Included Entitlements ({p.max_active_families} Families)
+                      <div className="border-t border-[var(--border-subtle)] pt-4 mb-6">
+                        <div className="text-xs font-medium text-[var(--text-muted)] mb-3">
+                          Includes up to {p.max_active_families} active families
                         </div>
                         <ul className="space-y-2.5">
                           {visual.highlights.map((feat, idx) => (
                             <li key={idx} className="flex items-start gap-2 text-xs text-[var(--text-primary)]">
-                              <Check className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                              <Check className="w-4 h-4 text-[var(--brand-accent)] shrink-0 mt-0.5" />
                               <span>{feat}</span>
                             </li>
                           ))}
@@ -586,21 +608,21 @@ export const SupplierSubscriptionPage = () => {
                       type="button"
                       disabled={isCurrent || Boolean(submittingPlan)}
                       onClick={() => handlePlanAction(p.plan_code)}
-                      className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all cursor-pointer disabled:cursor-not-allowed ${
+                      className={`w-full py-2.5 px-4 rounded-xl text-xs font-semibold transition-all cursor-pointer disabled:cursor-not-allowed ${
                         isCurrent
                           ? 'bg-[var(--bg-card)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
                           : monthlyPrice === 0
-                            ? 'miljor-btn-primary'
-                            : 'landing-gradient-cta shadow-xs'
+                            ? 'miljor-btn-outline'
+                            : 'landing-gradient-cta'
                       }`}
                     >
                       {isCurrent
-                        ? 'Active Plan'
+                        ? 'Current Plan'
                         : busy
                           ? 'Processing...'
                           : monthlyPrice === 0
-                            ? 'Downgrade to Starter'
-                            : `Pay PKR ${monthlyPrice.toLocaleString()} via Safepay`}
+                            ? 'Switch to Starter'
+                            : `Upgrade · PKR ${monthlyPrice.toLocaleString()}`}
                     </button>
                   </div>
                 );
@@ -609,20 +631,20 @@ export const SupplierSubscriptionPage = () => {
 
             {/* Subscription & Payment History */}
             {(payments.length > 0 || billingHistory.length > 0) && (
-              <div className="rounded-3xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6 space-y-4">
-                <h2 className="text-base font-serif font-bold text-[var(--text-primary)]">
-                  Subscription &amp; Payment History
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 sm:p-6 space-y-4">
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                  Payment &amp; Billing History
                 </h2>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b border-[var(--border-subtle)] text-[var(--text-muted)]">
-                        <th className="py-2 pr-4 font-semibold">Reference</th>
-                        <th className="py-2 pr-4 font-semibold">Plan</th>
-                        <th className="py-2 pr-4 font-semibold">Amount</th>
-                        <th className="py-2 pr-4 font-semibold">Status</th>
-                        <th className="py-2 pr-4 font-semibold">Date</th>
-                        <th className="py-2 font-semibold">Action</th>
+                        <th className="py-2 pr-4 font-medium">Reference</th>
+                        <th className="py-2 pr-4 font-medium">Plan</th>
+                        <th className="py-2 pr-4 font-medium">Amount</th>
+                        <th className="py-2 pr-4 font-medium">Status</th>
+                        <th className="py-2 pr-4 font-medium">Date</th>
+                        <th className="py-2 font-medium">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -642,7 +664,7 @@ export const SupplierSubscriptionPage = () => {
                                   ? 'miljor-badge-verified'
                                   : ['PENDING', 'INITIATED', 'REFUND_PENDING', 'REFUND_PROCESSING'].includes(pay.status)
                                     ? 'miljor-badge-provisional'
-                                    : 'border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                                    : 'miljor-badge-danger'
                               }`}
                             >
                               {pay.status === 'VERIFIED' || pay.status === 'REFUNDED' ? (
@@ -664,7 +686,7 @@ export const SupplierSubscriptionPage = () => {
                                 type="button"
                                 disabled={verifyingTracker}
                                 onClick={() => handleVerifyPending(pay)}
-                                className="text-[var(--brand-accent)] font-semibold hover:underline cursor-pointer"
+                                className="miljor-btn-outline rounded-lg px-2.5 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                               >
                                 Verify
                               </button>
@@ -695,17 +717,11 @@ export const SupplierSubscriptionPage = () => {
             )}
 
             {/* Business Rule Guarantee */}
-            <div className="p-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] max-w-3xl mx-auto flex items-start gap-4">
-              <HelpCircle className="w-5 h-5 text-[var(--brand-accent)] shrink-0 mt-0.5" />
-              <div className="text-xs text-[var(--text-secondary)] space-y-1">
-                <h5 className="font-semibold text-[var(--text-primary)]">
-                  Historical Record Preservation Guarantee
-                </h5>
-                <p>
-                  Upgrading activates your new family quota immediately after Safepay verification. If you downgrade to
-                  Starter, existing published products remain preserved and only new additions beyond the cap are gated.
-                </p>
-              </div>
+            <div className="px-4 py-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] flex items-center gap-3 text-xs text-[var(--text-secondary)]">
+              <HelpCircle className="w-4 h-4 text-[var(--brand-accent)] shrink-0" />
+              <span>
+                Upgrades activate immediately after Safepay verification; downgrades preserve all existing published products.
+              </span>
             </div>
           </>
         )}

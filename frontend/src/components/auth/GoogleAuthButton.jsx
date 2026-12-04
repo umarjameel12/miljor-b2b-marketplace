@@ -70,25 +70,31 @@ export function GoogleAuthButton({
         setGsiReady(true);
         return true;
       }
-      window.google.accounts.id.initialize({
-        client_id: clientId,
-        callback: (response) => {
-          if (response?.credential) {
-            callbackRef.current?.(response.credential);
-          } else {
-            onErrorRef.current?.('Google did not return a valid credential.');
-          }
-        },
-      });
-      gsiContainerRef.current.innerHTML = '';
-      window.google.accounts.id.renderButton(gsiContainerRef.current, {
-        theme: 'outline',
-        size: 'large',
-        width: 400,
-      });
-      renderedClientIdRef.current = clientId;
-      setGsiReady(true);
-      return true;
+      try {
+        window.google.accounts.id.initialize({
+          client_id: clientId,
+          callback: (response) => {
+            if (response?.credential) {
+              callbackRef.current?.(response.credential);
+            } else {
+              onErrorRef.current?.('Google did not return a valid credential.');
+            }
+          },
+        });
+        gsiContainerRef.current.innerHTML = '';
+        window.google.accounts.id.renderButton(gsiContainerRef.current, {
+          theme: 'outline',
+          size: 'large',
+          width: 400,
+        });
+        renderedClientIdRef.current = clientId;
+        setGsiReady(true);
+        return true;
+      } catch (err) {
+        console.warn('[GoogleAuthButton] Third-party GIS initialization failed:', err?.message || err);
+        setGsiReady(false);
+        return true;
+      }
     };
 
     if (initGsi()) return undefined;

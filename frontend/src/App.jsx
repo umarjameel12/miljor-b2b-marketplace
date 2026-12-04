@@ -26,12 +26,17 @@ const SupplierCatalogPage = lazy(() => import('./pages/SupplierCatalogPage').the
 const AdminVerificationPage = lazy(() => import('./pages/AdminVerificationPage').then((m) => ({ default: m.AdminVerificationPage })));
 const AdminDashboardPage = lazy(() => import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })));
 const AdminCatalogPage = lazy(() => import('./pages/AdminCatalogPage').then((m) => ({ default: m.AdminCatalogPage })));
+const AdminSubscriptionsPage = lazy(() => import('./pages/AdminSubscriptionsPage').then((m) => ({ default: m.AdminSubscriptionsPage })));
+const AdminEscrowPage = lazy(() => import('./pages/AdminEscrowPage').then((m) => ({ default: m.AdminEscrowPage })));
 const SupplierDashboardPage = lazy(() => import('./pages/SupplierDashboardPage').then((m) => ({ default: m.SupplierDashboardPage })));
 const SupplierPoolsPage = lazy(() => import('./pages/SupplierPoolsPage').then((m) => ({ default: m.SupplierPoolsPage })));
 const SupplierSubscriptionPage = lazy(() => import('./pages/SupplierSubscriptionPage').then((m) => ({ default: m.SupplierSubscriptionPage })));
+const SupplierPayoutsPage = lazy(() => import('./pages/SupplierPayoutsPage').then((m) => ({ default: m.SupplierPayoutsPage })));
 const RfqPage = lazy(() => import('./pages/RfqPage').then((m) => ({ default: m.RfqPage })));
 const CheckoutPage = lazy(() => import('./pages/CheckoutPage').then((m) => ({ default: m.CheckoutPage })));
 const PaymentReturnPage = lazy(() => import('./pages/PaymentReturnPage').then((m) => ({ default: m.PaymentReturnPage })));
+const SuppliersDirectoryPage = lazy(() => import('./pages/SuppliersDirectoryPage').then((m) => ({ default: m.SuppliersDirectoryPage })));
+const SupplierPublicProfilePage = lazy(() => import('./pages/SupplierPublicProfilePage').then((m) => ({ default: m.SupplierPublicProfilePage })));
 
 function RouteFallback() {
   return (
@@ -55,7 +60,7 @@ function AppContent() {
 
   // Showcase (/), marketplace (/pools), orders (/orders), checkout (/checkout), payment (/payment), profile (/profile), supplier (/supplier), and admin (/admin) use the responsive AppShell layout with sidebar.
   // Auth routes (/login, /register, /verify-email, /forgot-password) use the clean standalone Navbar.
-  const isAppShellRoute = location.pathname === '/' || location.pathname.startsWith('/pools') || location.pathname.startsWith('/orders') || location.pathname.startsWith('/checkout') || location.pathname.startsWith('/payment') || location.pathname.startsWith('/profile') || location.pathname.startsWith('/supplier') || location.pathname.startsWith('/admin') || location.pathname.startsWith('/flash-pools') || location.pathname.startsWith('/procurement') || location.pathname.startsWith('/demand-requests') || location.pathname.startsWith('/rfqs');
+  const isAppShellRoute = location.pathname === '/' || location.pathname.startsWith('/pools') || location.pathname.startsWith('/suppliers') || location.pathname.startsWith('/orders') || location.pathname.startsWith('/checkout') || location.pathname.startsWith('/payment') || location.pathname.startsWith('/profile') || location.pathname.startsWith('/supplier') || location.pathname.startsWith('/admin') || location.pathname.startsWith('/flash-pools') || location.pathname.startsWith('/procurement') || location.pathname.startsWith('/demand-requests') || location.pathname.startsWith('/rfqs');
 
   return (
     <div
@@ -73,6 +78,8 @@ function AppContent() {
         <Routes>
           <Route path="/" element={isAuthenticated ? <AuthenticatedHomePage /> : <LandingPage />} />
           <Route path="/pools" element={<PoolsPage />} />
+          <Route path="/suppliers" element={<SuppliersDirectoryPage />} />
+          <Route path="/suppliers/:id" element={<SupplierPublicProfilePage />} />
           <Route path="/orders" element={<OrdersPage />} />
           <Route path="/checkout/:orderId" element={<CheckoutPage />} />
           <Route path="/payment/return" element={<PaymentReturnPage />} />
@@ -85,14 +92,22 @@ function AppContent() {
           <Route path="/supplier/dashboard" element={<SupplierDashboardPage />} />
           <Route path="/supplier/pools" element={<SupplierPoolsPage />} />
           <Route path="/supplier/subscription" element={<SupplierSubscriptionPage />} />
+          <Route path="/supplier/payouts" element={<SupplierPayoutsPage />} />
           <Route path="/supplier/profile" element={<SupplierProfilePage />} />
           <Route path="/supplier/onboarding" element={<SupplierOnboardingPage />} />
-          <Route path="/supplier/catalog" element={<SupplierCatalogPage />} />
+          <Route path="/supplier/catalog" element={<SupplierCatalogPage initialSection="products" />} />
+          <Route path="/supplier/catalog/new" element={<SupplierCatalogPage initialSection="add" />} />
+          <Route path="/supplier/offers" element={<SupplierCatalogPage initialSection="offers" />} />
           <Route path="/admin" element={<AdminDashboardPage />} />
           <Route path="/admin/dashboard" element={<AdminDashboardPage />} />
           <Route path="/admin/verifications" element={<AdminVerificationPage />} />
           <Route path="/admin/suppliers/verification" element={<AdminVerificationPage />} />
-          <Route path="/admin/catalog" element={<AdminCatalogPage />} />
+          <Route path="/admin/subscriptions" element={<AdminSubscriptionsPage />} />
+          <Route path="/admin/escrow" element={<AdminEscrowPage />} />
+          <Route path="/admin/catalog" element={<AdminCatalogPage initialTab="requests" />} />
+          <Route path="/admin/catalog/requests" element={<AdminCatalogPage initialTab="requests" />} />
+          <Route path="/admin/catalog/categories" element={<AdminCatalogPage initialTab="categories" />} />
+          <Route path="/admin/catalog/families" element={<AdminCatalogPage initialTab="families" />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
@@ -111,48 +126,6 @@ function AppContent() {
         pauseOnHover
         theme={isDark ? 'dark' : 'light'}
       />
-
-      {/* Quiet Luxury B2B Footer (Auth Views Only) */}
-      {!isAppShellRoute && (
-        <footer
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-subtle)',
-          }}
-          className="border-t py-10 px-4 sm:px-6 lg:px-8 mt-auto transition-colors duration-200"
-        >
-          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-6 text-xs">
-            <div className="flex items-center gap-3">
-              <Logo variant="monogram" size="sm" />
-              <div className="flex flex-col">
-                <span className="font-sans font-medium text-xs tracking-wider" style={{ color: 'var(--brand-accent)' }}>
-                  Milkar Khareedo, Behtar Pao
-                </span>
-                <span style={{ color: 'var(--text-muted)' }}>
-                  Collective Food Procurement Platform
-                </span>
-              </div>
-            </div>
-
-            <div
-              className="flex flex-wrap items-center justify-center gap-6"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <Link to="/pools" className="hover:underline">
-                Explore Active Pools
-              </Link>
-              <span>•</span>
-              <Link to="/" className="hover:underline">
-                Home
-              </Link>
-            </div>
-
-            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              © {CURRENT_YEAR} MilJor Platform. All rights reserved.
-            </div>
-          </div>
-        </footer>
-      )}
     </div>
   );
 }

@@ -18,6 +18,17 @@ export const adminApi = {
     return res.data;
   },
 
+  // 2b. Verified supplier profile change requests
+  getPendingProfileChanges: async () => {
+    const res = await apiClient.get('/admin/suppliers/profile-changes/pending');
+    return res.data;
+  },
+
+  reviewProfileChange: async (requestId, payload) => {
+    const res = await apiClient.put(`/admin/suppliers/profile-changes/${requestId}/review`, payload);
+    return res.data;
+  },
+
   // 3. Suspend a user
   suspendUser: async (userId, reason) => {
     const res = await apiClient.put(`/admin/users/${userId}/suspend`, { reason });

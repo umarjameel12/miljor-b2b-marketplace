@@ -30,7 +30,21 @@ export const LoginPage = () => {
   const { preferences } = useAuthAppearance();
   const navigate = useNavigate();
   const location = useLocation();
-  const from = location.state?.from?.pathname || '/pools';
+  const requestedFrom = location.state?.from?.pathname;
+
+  const resolveLoginDestination = (userRole) => {
+    const adminRoles = ['ADMIN', 'SUPER_ADMIN', 'VERIFICATION_ADMIN', 'OPERATIONS_ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'];
+    if (adminRoles.includes(userRole)) {
+      return requestedFrom && requestedFrom.startsWith('/admin') ? requestedFrom : '/admin';
+    }
+    if (userRole === 'SUPPLIER') {
+      return requestedFrom && requestedFrom.startsWith('/supplier') ? requestedFrom : '/supplier/dashboard';
+    }
+    if (requestedFrom && !requestedFrom.startsWith('/admin') && !requestedFrom.startsWith('/supplier')) {
+      return requestedFrom;
+    }
+    return '/';
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -48,15 +62,7 @@ export const LoginPage = () => {
     try {
       const result = await login({ identifier: identifier.trim(), password, rememberMe });
       toast.success('Signed in successfully.');
-      const adminRoles = ['ADMIN', 'SUPER_ADMIN', 'VERIFICATION_ADMIN', 'OPERATIONS_ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'];
-      const userRole = result.user?.role;
-      let destination = from;
-      if (adminRoles.includes(userRole)) {
-        destination = from === '/pools' ? '/admin' : from;
-      } else if (from.startsWith('/admin')) {
-        destination = userRole === 'SUPPLIER' ? '/supplier/dashboard' : '/';
-      }
-      navigate(destination, { replace: true });
+      navigate(resolveLoginDestination(result.user?.role), { replace: true });
     } catch (err) {
       const errData = err.response?.data?.error;
       const code = errData?.code;
@@ -83,15 +89,7 @@ export const LoginPage = () => {
     try {
       const result = await loginWithGoogle(credential, { mode: 'login', rememberMe });
       toast.success('Signed in with Google.');
-      const adminRoles = ['ADMIN', 'SUPER_ADMIN', 'VERIFICATION_ADMIN', 'OPERATIONS_ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'];
-      const userRole = result.user?.role;
-      let destination = from;
-      if (adminRoles.includes(userRole)) {
-        destination = from === '/pools' ? '/admin' : from;
-      } else if (from.startsWith('/admin')) {
-        destination = userRole === 'SUPPLIER' ? '/supplier/dashboard' : '/';
-      }
-      navigate(destination, { replace: true });
+      navigate(resolveLoginDestination(result.user?.role), { replace: true });
     } catch (err) {
       const errData = err.response?.data?.error;
       const code = errData?.code;
@@ -304,7 +302,7 @@ export const LoginPage = () => {
       {/* ORIGINAL LAYOUT MODE (Reversible single-card center presentation) */}
       {preferences.layoutStyle === 'original' ? (
         <div
-          className="w-full max-w-md p-5 sm:p-6 rounded-3xl auth-box-enhanced relative z-10 shadow-xl my-auto border"
+          className="w-full max-w-md p-5 sm:p-6 rounded-3xl auth-box-enhanced miljor-fade-up relative z-10 shadow-xl my-auto border"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
@@ -317,7 +315,7 @@ export const LoginPage = () => {
         <div
           className={`w-full ${
             preferences.showBrandPanel ? 'max-w-4xl' : 'max-w-md'
-          } rounded-3xl auth-box-enhanced shadow-2xl relative z-10 overflow-hidden transition-all duration-300 my-auto`}
+          } rounded-3xl auth-box-enhanced miljor-fade-up shadow-2xl relative z-10 overflow-hidden transition-all duration-300 my-auto`}
         >
           <div className={`grid ${preferences.showBrandPanel ? 'grid-cols-1 lg:grid-cols-12' : 'grid-cols-1'}`}>
             {/* Left Dedicated Sign-In Hero Panel */}
