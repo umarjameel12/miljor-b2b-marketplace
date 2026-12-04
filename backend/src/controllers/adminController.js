@@ -9,6 +9,7 @@
 const db = require('../config/db');
 const encryptionService = require('../services/encryptionService');
 const validationService = require('../services/supplierValidationService');
+const supplierProfileRepo = require('../repositories/supplierProfileRepository');
 
 class AdminController {
 
@@ -398,6 +399,61 @@ class AdminController {
 
     } catch (error) {
       console.error('Reactivate User Error:', error);
+      return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: error.message } });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // GET /api/v1/admin/suppliers/profile-changes/pending
+  // Permitted Roles: VERIFICATION_ADMIN, SUPER_ADMIN, ADMIN
+  // ---------------------------------------------------------------------------
+  async getPendingProfileChanges(req, res) {
+    try {
+      const requests = await supplierProfileRepo.getAllPendingChangeRequests();
+      return res.status(200).json({
+        success: true,
+        count: requests.length,
+        data: { requests }
+      });
+    } catch (error) {
+      console.error('Get Pending Profile Changes Error:', error);
+      return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: error.message } });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // PUT /api/v1/admin/suppliers/profile-changes/:requestId/review
+  // Permitted Roles: VERIFICATION_ADMIN, SUPER_ADMIN, ADMIN
+  // ---------------------------------------------------------------------------
+  async reviewProfileChange(req, res) {
+    try {
+      const { requestId } = req.params;
+      const { decision, rejection_reason = null } = req.body;
+      const adminId = req.user.id;
+
+      const updated = await supplierProfileRepo.reviewProfileChangeRequest(requestId, {
+        decision,
+        rejectionReason: rejection_reason,
+        adminId,
+        actorRole: req.user.role
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: decision === 'APPROVED'
+          ? 'Supplier profile changes approved and applied.'
+          : 'Supplier profile change request rejected. Previous verified details remain intact.',
+        data: { request: updated }
+      });
+    } catch (error) {
+      if (['NOT_FOUND', 'ALREADY_PROCESSED', 'SELF_VERIFICATION_PROHIBITED', 'INVALID_DECISION', 'REASON_REQUIRED'].includes(error.code)) {
+        const status = error.code === 'NOT_FOUND' ? 404 : error.code === 'SELF_VERIFICATION_PROHIBITED' ? 403 : 400;
+        return res.status(status).json({
+          success: false,
+          error: { code: error.code, message: error.message }
+        });
+      }
+      console.error('Review Profile Change Error:', error);
       return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: error.message } });
     }
   }

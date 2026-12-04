@@ -476,6 +476,300 @@ class SupplierProfileRepository {
       [supplierId, supplierId, JSON.stringify({ reason: 'Material profile changes by verified supplier', changes: materialChanges })]
     );
   }
+
+  _parseJson(val) {
+    if (!val) return {};
+    if (typeof val === 'object') return { ...val };
+    try {
+      return JSON.parse(val);
+    } catch {
+      return {};
+    }
+  }
+
+  _sanitizeChangesForResponse(changesObj) {
+    const out = { ...this._parseJson(changesObj) };
+    if (out.bank_iban) {
+      let masked = 'Configured';
+      if (encryptionService.isEncrypted(out.bank_iban)) {
+        try {
+          masked = validationService.maskIban(encryptionService.decrypt(out.bank_iban));
+        } catch {
+          masked = 'PK** **** **** [CIPHERTEXT_ERROR]';
+        }
+      } else {
+        masked = validationService.maskIban(out.bank_iban);
+      }
+      delete out.bank_iban;
+      out.bank_iban_masked = masked;
+    }
+    return out;
+  }
+
+  _formatChangeRequestRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      supplier_id: row.supplier_id,
+      status: row.status,
+      requested_changes: this._sanitizeChangesForResponse(row.requested_changes),
+      previous_snapshot: this._sanitizeChangesForResponse(row.previous_snapshot),
+      rejection_reason: row.rejection_reason || null,
+      reviewed_by: row.reviewed_by || null,
+      reviewed_at: row.reviewed_at || null,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      business_name: row.business_name || row.full_name || null,
+      full_name: row.full_name || null,
+      email: row.email || null,
+      phone: row.phone || null
+    };
+  }
+
+  /**
+   * Create a pending profile change request for a VERIFIED supplier without mutating live profile.
+   */
+  async createProfileChangeRequest(supplierId, requestedChanges, previousSnapshot, connection) {
+    const db = connection || defaultDb;
+    const storedRequested = { ...requestedChanges };
+    if (storedRequested.bank_iban && !encryptionService.isEncrypted(storedRequested.bank_iban)) {
+      storedRequested.bank_iban = encryptionService.encrypt(storedRequested.bank_iban);
+    }
+
+    const storedPrevious = { ...previousSnapshot };
+    if (storedPrevious.bank_iban) {
+      storedPrevious.bank_iban_masked = validationService.maskIban(storedPrevious.bank_iban);
+      delete storedPrevious.bank_iban;
+    }
+
+    await db.query(
+      `UPDATE supplier_profile_change_requests
+       SET status = 'SUPERSEDED'
+       WHERE supplier_id = ? AND status = 'PENDING'`,
+      [supplierId]
+    );
+
+    const [insertRes] = await db.query(
+      `INSERT INTO supplier_profile_change_requests
+        (supplier_id, status, requested_changes, previous_snapshot)
+       VALUES (?, 'PENDING', ?, ?)`,
+      [supplierId, JSON.stringify(storedRequested), JSON.stringify(storedPrevious)]
+    );
+
+    const sanitizedForAudit = this._sanitizeChangesForResponse(storedRequested);
+    await db.query(
+      `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, new_value)
+       VALUES (?, 'SUPPLIER', 'SUPPLIER_PROFILE_CHANGE_REQUESTED', 'supplier_profile_change_requests', ?, ?)`,
+      [supplierId, insertRes.insertId, JSON.stringify({ supplier_id: supplierId, changed_fields: Object.keys(sanitizedForAudit) })]
+    );
+
+    const [rows] = await db.query(
+      'SELECT * FROM supplier_profile_change_requests WHERE id = ?',
+      [insertRes.insertId]
+    );
+    return this._formatChangeRequestRow(rows[0]);
+  }
+
+  async getPendingChangeRequest(supplierId, connection) {
+    const db = connection || defaultDb;
+    const [rows] = await db.query(
+      `SELECT * FROM supplier_profile_change_requests
+       WHERE supplier_id = ? AND status = 'PENDING'
+       ORDER BY id DESC LIMIT 1`,
+      [supplierId]
+    );
+    return this._formatChangeRequestRow(rows[0]);
+  }
+
+  async getLatestRejectedChangeRequest(supplierId, connection) {
+    const db = connection || defaultDb;
+    const [rows] = await db.query(
+      `SELECT * FROM supplier_profile_change_requests
+       WHERE supplier_id = ? AND status IN ('APPROVED', 'REJECTED')
+       ORDER BY id DESC LIMIT 1`,
+      [supplierId]
+    );
+    if (!rows[0] || rows[0].status !== 'REJECTED') return null;
+    return this._formatChangeRequestRow(rows[0]);
+  }
+
+  async getAllPendingChangeRequests(connection) {
+    const db = connection || defaultDb;
+    const [rows] = await db.query(
+      `SELECT r.*, u.business_name, u.full_name, u.email, u.phone
+       FROM supplier_profile_change_requests r
+       JOIN users u ON r.supplier_id = u.id
+       WHERE r.status = 'PENDING'
+       ORDER BY r.created_at ASC`
+    );
+    return rows.map((row) => this._formatChangeRequestRow(row));
+  }
+
+  /**
+   * Admin approves or rejects a pending profile change request for a verified supplier.
+   */
+  async reviewProfileChangeRequest(requestId, { decision, rejectionReason = null, adminId, actorRole = 'ADMIN' }, connection) {
+    const conn = connection || (await defaultDb.getConnection());
+    const isExternalTx = Boolean(connection);
+
+    try {
+      if (!isExternalTx) await conn.beginTransaction();
+
+      const [rows] = await conn.query(
+        'SELECT * FROM supplier_profile_change_requests WHERE id = ? FOR UPDATE',
+        [requestId]
+      );
+      const reqRow = rows[0];
+      if (!reqRow) {
+        const err = new Error('Profile change request not found');
+        err.code = 'NOT_FOUND';
+        throw err;
+      }
+
+      if (reqRow.status !== 'PENDING') {
+        const err = new Error(`Profile change request is already ${reqRow.status}`);
+        err.code = 'ALREADY_PROCESSED';
+        throw err;
+      }
+
+      if (parseInt(reqRow.supplier_id, 10) === parseInt(adminId, 10)) {
+        const err = new Error('You cannot approve or reject your own supplier profile changes');
+        err.code = 'SELF_VERIFICATION_PROHIBITED';
+        throw err;
+      }
+
+      if (!['APPROVED', 'REJECTED'].includes(decision)) {
+        const err = new Error('Decision must be APPROVED or REJECTED');
+        err.code = 'INVALID_DECISION';
+        throw err;
+      }
+
+      if (decision === 'REJECTED' && (typeof rejectionReason !== 'string' || rejectionReason.trim().length < 5)) {
+        const err = new Error('Please provide at least 5 characters explaining the rejection');
+        err.code = 'REASON_REQUIRED';
+        throw err;
+      }
+
+      if (decision === 'APPROVED') {
+        const requested = this._parseJson(reqRow.requested_changes);
+
+        const profileColumns = [
+          'business_type',
+          'business_description',
+          'contact_person_name',
+          'contact_person_phone',
+          'warehouse_address',
+          'lahore_service_area',
+          'tax_ntn',
+          'food_license_no',
+          'food_license_type',
+          'bank_name',
+          'bank_account_title',
+          'bank_iban'
+        ];
+
+        const profileUpdates = [];
+        const profileValues = [];
+        for (const col of profileColumns) {
+          if (requested[col] !== undefined) {
+            profileUpdates.push(`${col} = ?`);
+            if (col === 'bank_iban' && requested.bank_iban) {
+              // Avoid double-encrypting if already stored as an encrypted envelope
+              const val = encryptionService.isEncrypted(requested.bank_iban)
+                ? requested.bank_iban
+                : encryptionService.encrypt(requested.bank_iban);
+              profileValues.push(val);
+            } else {
+              profileValues.push(requested[col]);
+            }
+          }
+        }
+
+        if (profileUpdates.length > 0) {
+          profileValues.push(reqRow.supplier_id);
+          await conn.query(
+            `UPDATE supplier_profiles SET ${profileUpdates.join(', ')} WHERE supplier_id = ?`,
+            profileValues
+          );
+        }
+
+        const userUpdates = [];
+        const userValues = [];
+        if (requested.business_name !== undefined) {
+          userUpdates.push('business_name = ?');
+          userValues.push(requested.business_name);
+        }
+        if (requested.lahore_service_area !== undefined) {
+          userUpdates.push('area = ?');
+          userValues.push(requested.lahore_service_area);
+        }
+        if (requested.warehouse_address !== undefined) {
+          userUpdates.push('address = ?');
+          userValues.push(requested.warehouse_address);
+        }
+        if (userUpdates.length > 0) {
+          userValues.push(reqRow.supplier_id);
+          await conn.query(
+            `UPDATE users SET ${userUpdates.join(', ')} WHERE id = ?`,
+            userValues
+          );
+        }
+
+        await conn.query(
+          `UPDATE supplier_profile_change_requests
+           SET status = 'APPROVED', reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+          [adminId, requestId]
+        );
+
+        await conn.query(
+          `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, previous_value, new_value)
+           VALUES (?, ?, 'SUPPLIER_PROFILE_CHANGE_APPROVED', 'supplier_profile_change_requests', ?, ?, ?)`,
+          [
+            adminId,
+            actorRole,
+            requestId,
+            JSON.stringify(this._sanitizeChangesForResponse(reqRow.previous_snapshot)),
+            JSON.stringify(this._sanitizeChangesForResponse(requested))
+          ]
+        );
+      } else {
+        await conn.query(
+          `UPDATE supplier_profile_change_requests
+           SET status = 'REJECTED', rejection_reason = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+          [rejectionReason.trim(), adminId, requestId]
+        );
+
+        await conn.query(
+          `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, new_value)
+           VALUES (?, ?, 'SUPPLIER_PROFILE_CHANGE_REJECTED', 'supplier_profile_change_requests', ?, ?)`,
+          [
+            adminId,
+            actorRole,
+            requestId,
+            JSON.stringify({ supplier_id: reqRow.supplier_id, rejection_reason: rejectionReason.trim() })
+          ]
+        );
+      }
+
+      if (!isExternalTx) await conn.commit();
+
+      const [updatedRows] = await conn.query(
+        `SELECT r.*, u.business_name, u.full_name, u.email, u.phone
+         FROM supplier_profile_change_requests r
+         JOIN users u ON r.supplier_id = u.id
+         WHERE r.id = ?`,
+        [requestId]
+      );
+      return this._formatChangeRequestRow(updatedRows[0]);
+    } catch (err) {
+      if (!isExternalTx) await conn.rollback();
+      throw err;
+    } finally {
+      if (!isExternalTx) conn.release();
+    }
+  }
 }
 
 module.exports = new SupplierProfileRepository();

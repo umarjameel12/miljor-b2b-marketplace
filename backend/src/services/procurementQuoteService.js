@@ -6,6 +6,7 @@ const db = require('../config/db');
 const exact = require('./exactDecimal');
 const matching = require('./procurementMatchingService');
 const notificationService = require('./notificationService');
+const timingPolicy = require('./procurementTimingPolicy');
 
 const failure = (code,message,statusCode=400) => Object.assign(new Error(message),{code,statusCode});
 function positiveId(value){
@@ -57,18 +58,21 @@ function normalize(payload){
   }));
   if(new Set(lines.map(x=>x.request_item_id)).size!==lines.length)
     throw failure('DUPLICATE_QUOTE_ITEM','Each requested item can be quoted only once.');
-  const days=Number(payload.delivery_lead_days);
-  if(!Number.isSafeInteger(days)||days<0||days>90)
-    throw failure('INVALID_DELIVERY_LEAD','Delivery lead must be 0–90 days.');
+  const days=payload.delivery_lead_days==null?timingPolicy.DELIVERY_MIN_DAYS:Number(payload.delivery_lead_days);
+  if(!Number.isSafeInteger(days)||days<timingPolicy.DELIVERY_MIN_DAYS||days>timingPolicy.DELIVERY_MAX_DAYS)
+    throw failure('INVALID_DELIVERY_LEAD',`Delivery lead must be within ${timingPolicy.DELIVERY_MIN_HOURS}–${timingPolicy.DELIVERY_MAX_HOURS} hours (${timingPolicy.DELIVERY_MIN_DAYS}–${timingPolicy.DELIVERY_MAX_DAYS} days).`);
   if(payload.supplier_notes != null && (typeof payload.supplier_notes!=='string'||payload.supplier_notes.length>2000))
     throw failure('INVALID_QUOTE_NOTES','Supplier notes must be under 2000 characters.');
   if(typeof payload.supplier_notes==='string' &&
      (/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(payload.supplier_notes) ||
       /(?:\+?92|0)\s*3\d{2}[\s().-]*\d{3}[\s().-]*\d{4}/.test(payload.supplier_notes)))
     throw failure('DIRECT_CONTACT_NOT_ALLOWED','Use MilJor messages for supplier communication.');
+  const rawValidUntil = payload.valid_until == null
+    ? new Date(Date.now() + timingPolicy.SUPPLIER_QUOTATION_HOURS * 3600000).toISOString()
+    : payload.valid_until;
   return {lines,delivery_fee:price(payload.delivery_fee??'0',true),
     delivery_lead_days:days,supplier_notes:payload.supplier_notes?.trim()||null,
-    valid_until:toUtc(payload.valid_until)};
+    valid_until:toUtc(rawValidUntil)};
 }
 class ProcurementQuoteService{
   constructor(database=db){this.database=database;}
@@ -128,16 +132,19 @@ class ProcurementQuoteService{
       const [items]=await conn.query(
         'SELECT id,family_id,quantity,unit,allow_substitutions FROM procurement_request_items WHERE request_id=? ORDER BY line_number',[rid]);
       const itemMap=new Map(items.map(item=>[Number(item.id),item]));
-      const candidates=await matching._candidates(conn,{...requests[0],items});
-      const supplierCandidate=candidates.find(candidate=>candidate.supplier_id===supplier);
-      if(!supplierCandidate)throw failure('SUPPLIER_NOT_ELIGIBLE','No eligible supplier listing remains in this delivery area.',409);
-      const listingAllowed=new Set(supplierCandidate.eligible_listing_ids.map(Number));
+      let listingAllowed = null;
+      if (!isOpenToSuppliers) {
+        const candidates=await matching._candidates(conn,{...requests[0],items});
+        const supplierCandidate=candidates.find(candidate=>candidate.supplier_id===supplier);
+        if(!supplierCandidate)throw failure('SUPPLIER_NOT_ELIGIBLE','No eligible supplier listing remains in this delivery area.',409);
+        listingAllowed=new Set(supplierCandidate.eligible_listing_ids.map(Number));
+      }
       let total='0.00';
       const snapshots=[];
       for(const line of input.lines){
         const item=itemMap.get(line.request_item_id);
         if(!item)throw failure('INVALID_QUOTE_ITEM','Quotation contains an unrequested line.',409);
-        if(!listingAllowed.has(line.supplier_listing_id))
+        if(listingAllowed && !listingAllowed.has(line.supplier_listing_id))
           throw failure('LISTING_NOT_ELIGIBLE','Listing is not eligible for this delivery area and request.',409);
         const [rows]=await conn.query(
           `SELECT sl.id AS listing_id, sl.supplier_id, sl.supplier_sku_id,
@@ -166,9 +173,10 @@ class ProcurementQuoteService{
         if(!rows.length)throw failure('LISTING_NOT_ELIGIBLE','Supplier listing or specification is not eligible.',409);
         const sku=rows[0];
         const unit=String(sku.purchasing_unit).toLowerCase();
-        if(Number(sku.family_id)!==Number(item.family_id)||unit!==String(item.unit).toLowerCase())
-          throw failure('PHYSICAL_SPEC_MISMATCH','The supplier SKU cannot satisfy the requested family/unit.',409);
-        const qty=quantity(line.quantity,unit);
+        const itemUnit=String(item.unit).toLowerCase();
+        if(Number(sku.family_id)!==Number(item.family_id))
+          throw failure('PHYSICAL_SPEC_MISMATCH','The supplier SKU cannot satisfy the requested product family.',409);
+        const qty=quantity(line.quantity, itemUnit);
         if(!exact.exactDecimalEquals(qty,item.quantity,4))
           throw failure('QUOTE_QUANTITY_MISMATCH','Quoted line must cover the entire requested item quantity.',409);
         if(!exact.exactDecimalGte(sku.available_stock,qty,4))
@@ -457,19 +465,22 @@ class ProcurementQuoteService{
       );
       if (!items.length) continue;
 
-      const candidates = await matching._candidates(this.database, { ...reqRow, items });
-      const match = candidates.find(c => Number(c.supplier_id) === supplier);
-      if (!match) continue;
+      const familyMatchingListings = (familyId) =>
+        listingRows.filter(l => Number(l.family_id) === Number(familyId));
 
-      const allowedIds = new Set((match.eligible_listing_ids || []).map(Number));
-      const enrichedItems = items.map(item => ({
-        ...item,
-        matching_listings: listingRows.filter(l =>
-          allowedIds.has(Number(l.id)) &&
-          Number(l.family_id) === Number(item.family_id) &&
+      const coversAllItems = items.every(item => familyMatchingListings(item.family_id).length > 0);
+      if (!coversAllItems) continue;
+
+      const enrichedItems = items.map(item => {
+        const famMatches = familyMatchingListings(item.family_id);
+        const exactUnitMatches = famMatches.filter(l =>
           String(l.purchasing_unit).toLowerCase() === String(item.unit).toLowerCase()
-        ),
-      }));
+        );
+        return {
+          ...item,
+          matching_listings: exactUnitMatches.length > 0 ? exactUnitMatches : famMatches,
+        };
+      });
 
       eligibleRequests.push({
         id: reqRow.id,

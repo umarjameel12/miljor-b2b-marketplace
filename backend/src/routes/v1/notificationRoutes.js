@@ -35,7 +35,10 @@ router.get('/unread-count', async (req, res) => {
 
 router.patch('/:id/read', async (req, res) => {
   try {
-    const updated = await notificationService.markAsRead(req.params.id, req.user.id);
+    if (!/^[1-9]\d*$/.test(String(req.params.id || ''))) {
+      return res.status(400).json({ success: false, error: { code: 'INVALID_NOTIFICATION_ID', message: 'Valid notification ID is required.' } });
+    }
+    const updated = await notificationService.markAsRead(req.user.id, Number(req.params.id));
     return res.status(200).json({ success: true, data: { updated } });
   } catch (err) {
     return res.status(500).json({ success: false, error: { message: err.message } });

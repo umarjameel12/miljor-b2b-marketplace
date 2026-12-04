@@ -8,6 +8,7 @@
 const https = require('https');
 const crypto = require('crypto');
 const dns = require('dns');
+const SafepaySdk = require('@sfpy/node-core');
 
 if (typeof dns.setDefaultResultOrder === 'function') {
   dns.setDefaultResultOrder('ipv4first');
@@ -89,6 +90,13 @@ class SafepayAdapter {
     if (mockClient && typeof mockClient.init === 'function') {
       return mockClient.init({ amount, currency, orderCode });
     }
+
+    const v1Err = new Error(
+      'Safepay V1 checkout initialization (/order/v1/init) is retired; all new MilJor checkouts must use Safepay V3 (createV3Session).'
+    );
+    v1Err.code = 'V1_CHECKOUT_DISABLED';
+    v1Err.statusCode = 503;
+    throw v1Err;
 
     const payload = JSON.stringify({
       client: this.publicKey,
@@ -267,15 +275,98 @@ class SafepayAdapter {
   }
 
   /**
-   * Fetches the authoritative status of a tracker from Safepay.
-   * Calls GET /order/v1/:tracker outside any database transaction.
-   *
-   * @param {string} trackerToken - The track_... token
-   * @param {Object} [options]
-   * @param {Object} [options.mockClient] - Injected mock client for testing
-   * @returns {Promise<Object>} Tracker response data from Safepay
+   * Initialize a Safepay V3 payment session (compatible with V3 refunds).
+   * Calls POST /order/payments/v3/ outside any database transaction.
    */
-  async fetchTracker(trackerToken, { mockClient = null } = {}) {
+  async createV3Session({ amount, currency = 'PKR', orderCode, mockClient = null }) {
+    this.validateConfig();
+
+    if (currency !== 'PKR') {
+      const err = new Error(`Safepay integration currently only accepts PKR. Provided: ${currency}`);
+      err.code = 'UNSUPPORTED_CURRENCY';
+      err.statusCode = 422;
+      throw err;
+    }
+
+    if (mockClient && typeof mockClient.createV3Session === 'function') {
+      return mockClient.createV3Session({ amount, currency, orderCode });
+    }
+    if (mockClient && typeof mockClient.init === 'function') {
+      return mockClient.init({ amount, currency, orderCode });
+    }
+
+    if (!this.secretKey) {
+      const err = new Error('SAFEPAY_SECRET_KEY is missing from environment');
+      err.code = 'CONFIG_ERROR';
+      err.statusCode = 500;
+      throw err;
+    }
+
+    const host = `https://${this.env === 'sandbox' ? this.sandboxApiHost : this.productionApiHost}`;
+    const sdk = SafepaySdk(this.secretKey, {
+      authType: 'secret',
+      host,
+      timeout: 15000
+    });
+    const amountInMinorUnits = Math.round(Number(amount) * 100);
+
+    try {
+      const parsed = await sdk.payments.session.setup({
+        merchant_api_key: this.publicKey,
+        intent: 'CYBERSOURCE',
+        mode: 'payment',
+        currency: 'PKR',
+        amount: amountInMinorUnits
+      });
+      const trackerToken = parsed?.data?.tracker?.token || parsed?.data?.token;
+      if (!trackerToken) {
+        const err = new Error('Safepay V3 response missing tracker token');
+        err.code = 'INVALID_PROVIDER_RESPONSE';
+        err.statusCode = 502;
+        throw err;
+      }
+      return {
+        trackerToken,
+        apiVersion: 'V3',
+        environment: this.env,
+        rawResponse: parsed
+      };
+    } catch (sdkErr) {
+      if (sdkErr.code === 'INVALID_PROVIDER_RESPONSE') throw sdkErr;
+      const httpStatus = sdkErr?.raw?.status || sdkErr?.statusCode || 502;
+      const err = new Error(`Safepay V3 session setup failed: ${sdkErr?.message || 'Provider error'}`);
+      err.code = 'SAFEPAY_API_ERROR';
+      err.statusCode = httpStatus >= 400 && httpStatus < 500 ? httpStatus : 502;
+      err.details = sdkErr?.raw || null;
+      throw err;
+    }
+  }
+
+  /**
+   * Builds the hosted V3 checkout URL (/embedded/ with source=hosted) for Safepay.
+   * Note: /checkout/pay is V1-only and rejects V3 trackers with "Tracker is in an invalid state";
+   * source=hosted on /embedded/ performs the full-page redirect back to redirect_url / cancel_url.
+   */
+  constructV3CheckoutUrl({ trackerToken, orderCode, tbtToken = null, redirectUrl, cancelUrl, webhooks = true }) {
+    this.validateConfig();
+    return SafepaySdk.checkout.createCheckoutUrl({
+      env: this.env,
+      tracker: trackerToken,
+      tbt: tbtToken || undefined,
+      order_id: orderCode,
+      source: 'hosted',
+      webhooks: webhooks ? 'true' : 'false',
+      redirect_url: redirectUrl || '',
+      cancel_url: cancelUrl || ''
+    });
+  }
+
+  /**
+   * Fetches the authoritative status of a tracker from Safepay.
+   * V1: GET /order/v1/:tracker
+   * V3: GET /reporter/api/v1/payments/:tracker
+   */
+  async fetchTracker(trackerToken, { apiVersion = 'V1', mockClient = null } = {}) {
     this.validateConfig();
 
     if (!trackerToken || typeof trackerToken !== 'string') {
@@ -286,7 +377,88 @@ class SafepayAdapter {
     }
 
     if (mockClient && typeof mockClient.fetchTracker === 'function') {
-      return mockClient.fetchTracker(trackerToken);
+      return mockClient.fetchTracker(trackerToken, { apiVersion });
+    }
+
+    if (String(apiVersion).toUpperCase() === 'V3') {
+      if (!this.secretKey) {
+        const err = new Error('SAFEPAY_SECRET_KEY is missing from environment');
+        err.code = 'CONFIG_ERROR';
+        err.statusCode = 500;
+        throw err;
+      }
+      const host = `https://${this.env === 'sandbox' ? this.sandboxApiHost : this.productionApiHost}`;
+      const sdk = SafepaySdk(this.secretKey, {
+        authType: 'secret',
+        host,
+        timeout: 15000
+      });
+      try {
+        const parsed = await sdk.reporter.payments.fetch(trackerToken);
+        const d = parsed?.data;
+        if (!d || typeof d !== 'object') {
+          const err = new Error('Safepay V3 reporter returned empty tracker data');
+          err.code = 'INVALID_PROVIDER_RESPONSE';
+          err.statusCode = 502;
+          throw err;
+        }
+        const quoteAmtMinor = d?.purchase_totals?.quote_amount?.amount;
+        const quoteCurrency = d?.purchase_totals?.quote_amount?.currency || 'PKR';
+        const majorAmount = quoteAmtMinor !== undefined ? Number((Number(quoteAmtMinor) / 100).toFixed(2)) : (d.amount !== undefined ? Number(d.amount) : null);
+
+        // Normalize V3 reporter response into the canonical tracker shape.
+        // V3 reporter returns settled proof in d.charge / d.charge.capture (not d.transaction).
+        const charge = d.charge && typeof d.charge === 'object' ? d.charge : null;
+        const capture = charge?.capture && typeof charge.capture === 'object' ? charge.capture : null;
+        const hasCaptureEvent = Array.isArray(d.events) && d.events.some((e) => e.type === 'CAPTURE');
+        const legacyTx = d.transaction && typeof d.transaction === 'object'
+          ? d.transaction
+          : (Array.isArray(d.transactions) && d.transactions.length ? d.transactions[0] : null);
+
+        let normalizedTx = null;
+        if (legacyTx) {
+          normalizedTx = {
+            ...legacyTx,
+            currency: legacyTx.currency || quoteCurrency,
+            amount: legacyTx.amount !== undefined
+              ? (Number(legacyTx.amount) === Number(quoteAmtMinor) ? majorAmount : Number(legacyTx.amount))
+              : majorAmount
+          };
+        } else if (charge?.token && (capture?.token || hasCaptureEvent)) {
+          const txMinor = capture?.totals?.amount ?? charge?.amount?.amount ?? quoteAmtMinor;
+          const txCurrency = capture?.totals?.currency || charge?.amount?.currency || quoteCurrency;
+          normalizedTx = {
+            token: charge.token,
+            reference: capture?.cybersource_rid || capture?.token || charge.token,
+            tracker: d.token || trackerToken,
+            currency: txCurrency,
+            amount: txMinor !== undefined ? Number((Number(txMinor) / 100).toFixed(2)) : majorAmount,
+            charge_token: charge.token,
+            capture_token: capture?.token || null,
+            cybersource_rid: capture?.cybersource_rid || null
+          };
+        }
+
+        return {
+          ...parsed,
+          data: {
+            ...d,
+            token: d.token || trackerToken,
+            state: d.state,
+            currency: quoteCurrency,
+            amount: majorAmount,
+            transaction: normalizedTx
+          }
+        };
+      } catch (sdkErr) {
+        if (sdkErr.code === 'INVALID_PROVIDER_RESPONSE') throw sdkErr;
+        const httpStatus = sdkErr?.raw?.status || sdkErr?.statusCode || 502;
+        const err = new Error(`Safepay V3 tracker lookup failed: ${sdkErr?.message || 'Provider error'}`);
+        err.code = 'SAFEPAY_API_ERROR';
+        err.statusCode = httpStatus >= 400 && httpStatus < 500 ? httpStatus : 502;
+        err.details = sdkErr?.raw || null;
+        throw err;
+      }
     }
 
     const makeCall = () => new Promise((resolve, reject) => {
@@ -451,6 +623,189 @@ class SafepayAdapter {
     } catch (e) {
       return false;
     }
+  }
+
+  /**
+   * Initiates a full refund against a settled Safepay transaction.
+   * Never treats HTTP 200 alone as REFUNDED; caller must verify authoritative status.
+   *
+   * @param {Object} params
+   * @param {string} params.trackerToken
+   * @param {string|null} [params.transactionToken]
+   * @param {string|null} [params.providerReference]
+   * @param {number} params.amount
+   * @param {string} [params.currency='PKR']
+   * @param {string} [params.reason]
+   * @param {string} [params.idempotencyKey]
+   * @param {Object|null} [params.mockClient]
+   */
+  async initiateRefund({
+    trackerToken,
+    transactionToken = null,
+    providerReference = null,
+    amount,
+    currency = 'PKR',
+    reason = '',
+    idempotencyKey = '',
+    apiVersion = 'V1',
+    mockClient = null
+  }) {
+    this.validateConfig();
+
+    if (currency !== 'PKR') {
+      const err = new Error(`Safepay refunds only support PKR. Provided: ${currency}`);
+      err.code = 'UNSUPPORTED_CURRENCY';
+      err.statusCode = 422;
+      throw err;
+    }
+    if (!trackerToken || (!transactionToken && !providerReference)) {
+      const err = new Error('trackerToken and transactionToken or providerReference are required for refund');
+      err.code = 'MISSING_REFUND_IDENTIFIERS';
+      err.statusCode = 422;
+      throw err;
+    }
+    const numericAmount = Number(amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      const err = new Error('Refund amount must be a positive number');
+      err.code = 'INVALID_REFUND_AMOUNT';
+      err.statusCode = 422;
+      throw err;
+    }
+
+    if (mockClient && typeof mockClient.initiateRefund === 'function') {
+      return mockClient.initiateRefund({
+        trackerToken,
+        transactionToken,
+        providerReference,
+        amount: Number(numericAmount.toFixed(2)),
+        currency,
+        reason,
+        idempotencyKey,
+        apiVersion
+      });
+    }
+
+    if (String(apiVersion || 'V1').toUpperCase() !== 'V3') {
+      const err = new Error(
+        'V1 Safepay trackers do not support programmatic V3 refunds (/order/payments/v3/{tracker}/refund). Issue the refund in Safepay Merchant Dashboard and confirm via Admin Manual Reconciliation.'
+      );
+      err.code = 'V1_PROGRAMMATIC_REFUND_UNSUPPORTED';
+      err.statusCode = 422;
+      throw err;
+    }
+
+    if (!this.secretKey) {
+      const err = new Error('SAFEPAY_SECRET_KEY is missing from environment');
+      err.code = 'CONFIG_ERROR';
+      err.statusCode = 500;
+      throw err;
+    }
+
+    const amountInMinorUnits = Math.round(numericAmount * 100);
+    const host = `https://${this.env === 'sandbox' ? this.sandboxApiHost : this.productionApiHost}`;
+    const sdk = SafepaySdk(this.secretKey, {
+      authType: 'secret',
+      host,
+      timeout: 15000
+    });
+
+    try {
+      const parsed = await sdk.order.cancel.refund(
+        trackerToken,
+        {
+          currency: 'PKR',
+          amount: amountInMinorUnits
+        }
+      );
+
+      const data = parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+      const trackerObj = data?.tracker && typeof data.tracker === 'object' ? data.tracker : null;
+      const refundObj = data?.refund && typeof data.refund === 'object' ? data.refund : null;
+      const rawState = String(
+        refundObj?.state ||
+        trackerObj?.state ||
+        data?.state ||
+        data?.status ||
+        parsed?.status ||
+        ''
+      ).toUpperCase().trim() || 'UNKNOWN';
+
+      // TRACKER_ENDED alone is NEVER proof of refund completion
+      const providerStatus = rawState === 'TRACKER_ENDED' ? 'PROCESSING_OR_UNCONFIRMED' : rawState;
+      const refundReference =
+        refundObj?.reference ||
+        refundObj?.token ||
+        data?.refund_reference ||
+        data?.reference ||
+        data?.token ||
+        null;
+
+      let refundedAmountPkr = null;
+      if (refundObj?.amount !== undefined) {
+        refundedAmountPkr = Number(refundObj.amount);
+      } else if (data?.amount !== undefined) {
+        const rawAmt = Number(data.amount);
+        // Official refund endpoint accepts minor units (paisas); normalize if echoed in minor units
+        refundedAmountPkr = rawAmt === amountInMinorUnits ? Number((rawAmt / 100).toFixed(2)) : rawAmt;
+      }
+
+      return {
+        httpStatus: 200,
+        providerStatus,
+        refundReference,
+        refundedAmount: refundedAmountPkr,
+        amountInMinorUnits,
+        currency: String(refundObj?.currency || data?.currency || 'PKR').toUpperCase(),
+        rawResponse: parsed
+      };
+    } catch (sdkErr) {
+      const httpStatus = sdkErr?.raw?.status || sdkErr?.statusCode || 502;
+      const details = sdkErr?.raw || { message: sdkErr?.message };
+      const err = new Error(
+        `Safepay SDK refund failed (HTTP ${httpStatus}): ${sdkErr?.raw?.status?.errors?.[0] || sdkErr?.message || 'Provider error'}`
+      );
+      err.code = 'SAFEPAY_REFUND_API_ERROR';
+      err.statusCode = httpStatus >= 400 && httpStatus < 500 ? httpStatus : 502;
+      err.httpStatus = httpStatus;
+      err.details = details;
+      throw err;
+    }
+  }
+
+  /**
+   * Authoritatively queries Safepay for refund confirmation status.
+   * Calls GET /order/v1/:tracker (or injected mockClient.fetchRefundStatus).
+   * Explicitly rejects TRACKER_ENDED as refund proof.
+   */
+  async fetchRefundStatus({ trackerToken, refundReference = null, apiVersion = 'V1', mockClient = null }) {
+    this.validateConfig();
+
+    if (mockClient && typeof mockClient.fetchRefundStatus === 'function') {
+      return mockClient.fetchRefundStatus({ trackerToken, refundReference, apiVersion });
+    }
+
+    const trackerResp = await this.fetchTracker(trackerToken, { apiVersion, mockClient });
+    const data = trackerResp?.data || {};
+    const refundObj = data.refund && typeof data.refund === 'object' ? data.refund : null;
+    const txObj = data.transaction && typeof data.transaction === 'object' ? data.transaction : null;
+    const rawState = String(
+      refundObj?.state ||
+      refundObj?.status ||
+      data.refund_status ||
+      data.state ||
+      ''
+    ).toUpperCase().trim();
+
+    // TRACKER_ENDED belongs to original capture and must NEVER be treated as refund confirmation
+    const providerStatus = rawState === 'TRACKER_ENDED' ? 'NOT_REFUNDED_TRACKER_ENDED' : (rawState || 'UNKNOWN');
+
+    return {
+      providerStatus,
+      refundReference: refundObj?.reference || refundObj?.token || refundReference || null,
+      refundedAmount: refundObj?.amount !== undefined ? Number(refundObj.amount) : (data.refunded_amount !== undefined ? Number(data.refunded_amount) : null),
+      currency: String(refundObj?.currency || txObj?.currency || data.currency || 'PKR').toUpperCase(),
+      rawResponse: trackerResp
+    };
   }
 }
 

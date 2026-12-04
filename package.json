@@ -1,0 +1,12 @@
+{
+  "name": "miljor",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently --kill-others --kill-timeout 3000 --names \"BACKEND,FRONTEND\" --prefix \"[{name}]\" --prefix-colors \"cyan.bold,magenta.bold\" \"npm run dev --prefix backend\" \"npm run dev --prefix frontend\"",
+    "dev:sourcing-sandbox": "concurrently --kill-others --kill-timeout 3000 --names \"SANDBOX_BACKEND,FRONTEND\" --prefix \"[{name}]\" --prefix-colors \"yellow.bold,magenta.bold\" \"npm run dev:sourcing-sandbox --prefix backend\" \"npm run dev --prefix frontend\""
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7"
+  }
+}

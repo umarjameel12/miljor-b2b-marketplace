@@ -47,4 +47,18 @@ router.patch(
   listingController.updateListingStatus
 );
 
+router.post(
+  '/:id/restore',
+  protect,
+  authorize('SUPPLIER', 'SUPER_ADMIN'),
+  listingController.restoreListing
+);
+
+router.delete(
+  '/:id',
+  protect,
+  authorize('SUPPLIER', 'SUPER_ADMIN'),
+  listingController.deleteListing
+);
+
 module.exports = router;

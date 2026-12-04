@@ -144,6 +144,7 @@ class SubscriptionController {
         idempotencyKey,
         redirectUrl: req.body.redirect_url,
         cancelUrl: req.body.cancel_url,
+        frontendOrigin: req.body.frontend_origin || req.headers.origin || null,
       });
       return res.status(result.is_replay ? 200 : 201).json({
         success: true,
@@ -153,6 +154,29 @@ class SubscriptionController {
       return res.status(error.statusCode || 500).json({
         success: false,
         error: { code: error.code || 'CHECKOUT_INITIATION_FAILED', message: error.message, details: error.details }
+      });
+    }
+  }
+
+  // POST /api/v1/supplier/subscription/checkout/resume
+  async resumeCheckout(req, res) {
+    try {
+      const result = await subscriptionBillingService.resumeOrRecreateCheckout({
+        supplierId: req.user.id,
+        paymentId: req.body?.payment_id || null,
+        planCode: req.body?.plan_code || req.body?.targetPlan || null,
+        idempotencyKey: req.headers['x-idempotency-key'] || req.body?.idempotency_key || null,
+        redirectUrl: req.body?.redirect_url || null,
+        cancelUrl: req.body?.cancel_url || null,
+      });
+      return res.status(result.action === 'CREATED_FRESH' ? 201 : 200).json({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        error: { code: error.code || 'CHECKOUT_RESUME_FAILED', message: error.message, details: error.details }
       });
     }
   }
@@ -193,6 +217,116 @@ class SubscriptionController {
       return res.status(error.statusCode || 500).json({
         success: false,
         error: { code: error.code || 'PAYMENT_CANCEL_FAILED', message: error.message }
+      });
+    }
+  }
+
+  // GET /api/v1/admin/subscriptions/pending
+  async listPendingApprovals(req, res) {
+    try {
+      const pending = await subscriptionBillingService.listPendingAdminApprovals();
+      return res.status(200).json({ success: true, data: { pending } });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        error: { code: error.code || 'SERVER_ERROR', message: error.message }
+      });
+    }
+  }
+
+  // POST /api/v1/admin/subscriptions/:subscriptionId/approve
+  async adminApproveSubscription(req, res) {
+    try {
+      const result = await subscriptionBillingService.approvePaidSubscription({
+        adminUser: req.user,
+        subscriptionId: req.params.subscriptionId,
+        notes: req.body?.notes || null,
+      });
+      return res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        error: { code: error.code || 'SUBSCRIPTION_APPROVAL_FAILED', message: error.message }
+      });
+    }
+  }
+
+  // POST /api/v1/admin/subscriptions/:subscriptionId/reject
+  async adminRejectSubscription(req, res) {
+    try {
+      const result = await subscriptionBillingService.rejectPaidSubscription({
+        adminUser: req.user,
+        subscriptionId: req.params.subscriptionId,
+        reason: req.body?.reason || req.body?.notes || '',
+      });
+      return res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        error: { code: error.code || 'SUBSCRIPTION_REJECTION_FAILED', message: error.message }
+      });
+    }
+  }
+
+  // GET /api/v1/admin/subscriptions/refunds
+  async adminListRejectedRefunds(req, res) {
+    try {
+      const refunds = await subscriptionBillingService.listRejectedRefundSubscriptions();
+      return res.status(200).json({ success: true, data: { refunds } });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        error: { code: error.code || 'SERVER_ERROR', message: error.message }
+      });
+    }
+  }
+
+  // POST /api/v1/admin/subscriptions/:subscriptionId/refund/retry
+  async adminRetrySubscriptionRefund(req, res) {
+    try {
+      const result = await subscriptionBillingService.retrySubscriptionRefund({
+        adminUser: req.user,
+        subscriptionId: req.params.subscriptionId,
+      });
+      return res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        error: { code: error.code || 'SUBSCRIPTION_REFUND_RETRY_FAILED', message: error.message }
+      });
+    }
+  }
+
+  // POST /api/v1/admin/subscriptions/:subscriptionId/refund/sync
+  async adminSyncSubscriptionRefund(req, res) {
+    try {
+      const result = await subscriptionBillingService.syncSubscriptionRefundStatus({
+        adminUser: req.user,
+        subscriptionId: req.params.subscriptionId,
+      });
+      return res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        error: { code: error.code || 'SUBSCRIPTION_REFUND_SYNC_FAILED', message: error.message }
+      });
+    }
+  }
+
+  // POST /api/v1/admin/subscriptions/:subscriptionId/refund/manual-reconcile
+  async adminManualReconcileRefund(req, res) {
+    try {
+      const result = await subscriptionBillingService.manualReconcileSubscriptionRefund({
+        adminUser: req.user,
+        subscriptionId: req.params.subscriptionId,
+        providerRefundReference: req.body?.provider_refund_reference || req.body?.refund_reference || '',
+        evidenceNotes: req.body?.evidence_notes || req.body?.notes || '',
+      });
+      return res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        error: { code: error.code || 'MANUAL_REFUND_RECONCILIATION_FAILED', message: error.message }
       });
     }
   }

@@ -19,6 +19,21 @@ router.post(
   (req, res) => reservationController.createReservation(req, res)
 );
 
+// Initiate 20% Safepay commitment deposit checkout (Phase 1)
+router.post(
+  '/:id/deposit/checkout',
+  authorize('BUYER'),
+  idempotencyGuard.required,
+  (req, res) => reservationController.initiateDepositCheckout(req, res)
+);
+
+// Reconcile 20% Safepay commitment deposit with provider (Phase 1)
+router.post(
+  '/:id/deposit/reconcile',
+  authorize('BUYER'),
+  (req, res) => reservationController.reconcileDepositPayment(req, res)
+);
+
 // View my reservations
 router.get(
   '/my',

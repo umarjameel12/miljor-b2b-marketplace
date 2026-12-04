@@ -189,7 +189,7 @@ function compareQuoteOptions({ items, quotes, now = new Date().toISOString(), ma
   });
   return { options: ranked.slice(0, 10), excluded,
     blocked: null, eligible_quote_count: eligible.length,
-    warning: 'Supplier-quoted delivered cost only: platform fees and taxes are NOT included. Verify grade, substitution, stock, delivery and checkout total at buyer award.' };
+    warning: 'Supplier-quoted delivered cost only: MilJor processing fee is calculated at checkout preview. Verify grade, substitution, stock, delivery and checkout total at buyer award.' };
 }
 
 // B6-F read-only, tenant-scoped server comparison. The existing pure comparison
@@ -236,16 +236,22 @@ async function compareForBuyer(buyerId,requestId,database=db) {
       ?JSON.parse(q.immutable_snapshot):q.immutable_snapshot;
     const lines=(snapshot.lines||[]).map(line=>{
       const requested=items.find(item=>Number(item.id)===Number(line.request_item_id));
+      const reqUnit=String(requested?.unit||'').toLowerCase();
       const actualUnit=String(line.snapshot?.purchasing_unit||'').toLowerCase();
+      const packUnit=String(line.snapshot?.pack_unit||'').toLowerCase();
+      const compatibleUnit=Boolean(reqUnit && (
+        reqUnit===actualUnit ||
+        (packUnit===reqUnit && Number(line.snapshot?.pack_size)>0)
+      ));
       return {
         request_item_id:line.request_item_id,quantity:line.quantity,
-        unit:actualUnit,unit_price:line.unit_price,
+        unit:compatibleUnit?reqUnit:actualUnit,unit_price:line.unit_price,
         supplier_sku_snapshot:line.snapshot,
         // Mechanical matching ONLY. Free-text buyer brand/grade/requirements
         // are never silently treated as physically equivalent.
         specification_match:Boolean(requested &&
           Number(requested.family_id)===Number(line.snapshot?.family_id||requested.family_id) &&
-          String(requested.unit).toLowerCase()===actualUnit)
+          compatibleUnit)
       };
     });
     return {id:q.quote_id,supplier_id:q.supplier_id,

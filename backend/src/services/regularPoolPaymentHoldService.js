@@ -3,7 +3,7 @@
 // This lease gates NEW checkout starts; initiated Safepay payments must be reconciled,
 // even after the displayed countdown reaches zero.
 const db = require('../config/db');
-const HOLD_MINUTES = 15;
+const HOLD_MINUTES = 300;
 const fail=(code,message,statusCode=409)=>Object.assign(new Error(message),{code,statusCode});
 class RegularPoolPaymentHoldService {
   async createForOrder(conn,{orderId,reservationId,poolId,buyerId}) {
@@ -43,7 +43,7 @@ class RegularPoolPaymentHoldService {
           await conn.query("UPDATE regular_pool_payment_holds SET status='EXPIRED' WHERE id=? AND status='HELD'",[hold.id]);
         }
         await conn.commit();
-        throw fail('REGULAR_PAYMENT_HOLD_EXPIRED','This 15-minute payment window has ended. Contact support for a safe reauthorization.');
+        throw fail('REGULAR_PAYMENT_HOLD_EXPIRED','This 5-hour payment window has ended. Contact support for a safe reauthorization.');
       }
       await conn.query(
         "UPDATE regular_pool_payment_holds SET status='PAYMENT_PENDING',checkout_started_at=UTC_TIMESTAMP() WHERE id=?",

@@ -311,6 +311,20 @@ class FinancialSettlementController {
     }
   }
 
+  // GET /api/v1/settlement/admin/pools-escrow
+  async getAdminPoolsEscrow(req, res) {
+    try {
+      const result = await financialSettlementService.getAdminPoolEscrowOverview();
+      return res.status(200).json({ success: true, data: result });
+    } catch (err) {
+      const status = err.statusCode || 500;
+      return res.status(status).json({
+        success: false,
+        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+      });
+    }
+  }
+
   // GET /api/v1/settlements/audit-trail (Admin Audit Trail)
   async getAuditTrail(req, res) {
     try {
@@ -333,6 +347,7 @@ class FinancialSettlementController {
       });
     }
   }
+
 }
 
 module.exports = new FinancialSettlementController();

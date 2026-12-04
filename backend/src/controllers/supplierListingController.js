@@ -405,6 +405,23 @@ class SupplierListingController {
     }
   }
 
+  async restoreListing(req, res) {
+    try {
+      const restored = await require('../services/supplierListingMutationService')
+        .restoreListing(Number(req.params.id), req.user, req.body || {});
+      return res.status(200).json({
+        success: true,
+        message: `Listing restored to ${restored.status}`,
+        data: { listing: restored }
+      });
+    } catch (err) {
+      return res.status(err.statusCode || 500).json({
+        success: false,
+        error: { code: err.code || 'LISTING_RESTORE_FAILED', message: err.statusCode ? err.message : 'Failed to restore listing' }
+      });
+    }
+  }
+
   // Price history is supplier-private by default. No cross-supplier leakage.
   async getListingPriceHistory(req, res) {
     try {
@@ -417,6 +434,52 @@ class SupplierListingController {
       return res.status(200).json({ success: true, data: { listing_id: listing.id, history } });
     } catch (err) {
       return res.status(500).json({ success: false, error: { code: 'PRICE_HISTORY_FAILED', message: 'Could not retrieve listing price history' } });
+    }
+  }
+
+  async deleteListing(req, res) {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ success: false, error: { code: 'INVALID_ID', message: 'Invalid offer id.' } });
+    }
+    try {
+      const listing = await listingRepo.findById(id);
+      if (!listing) {
+        return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Supplier offer not found.' } });
+      }
+      if (Number(listing.supplier_id) !== Number(req.user.id) && req.user.role !== 'SUPER_ADMIN') {
+        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not own this offer.' } });
+      }
+      if (!['PAUSED', 'ARCHIVED'].includes(listing.status)) {
+        return res.status(409).json({
+          success: false,
+          error: { code: 'LISTING_NOT_DELETABLE', message: 'Cannot delete an active or referenced offer. Archive it instead.' }
+        });
+      }
+      const [[poolRef]] = await db.query('SELECT COUNT(*) AS cnt FROM pools WHERE supplier_listing_id = ?', [id]);
+      const [[flashRef]] = await db.query('SELECT COUNT(*) AS cnt FROM flash_pools WHERE supplier_listing_id = ?', [id]);
+      const [[quoteRef]] = await db.query('SELECT COUNT(*) AS cnt FROM procurement_quote_lines WHERE supplier_listing_id = ?', [id]);
+      if (Number(poolRef?.cnt || 0) > 0 || Number(flashRef?.cnt || 0) > 0 || Number(quoteRef?.cnt || 0) > 0) {
+        return res.status(409).json({
+          success: false,
+          error: { code: 'LISTING_IN_USE', message: 'Cannot delete an active or referenced offer. Archive it instead.' }
+        });
+      }
+      const conn = await db.getConnection();
+      try {
+        await conn.beginTransaction();
+        await conn.query('DELETE FROM supplier_listing_price_history WHERE listing_id = ?', [id]);
+        await conn.query('DELETE FROM supplier_listings WHERE id = ?', [id]);
+        await conn.commit();
+      } catch (txErr) {
+        await conn.rollback();
+        throw txErr;
+      } finally {
+        conn.release();
+      }
+      return res.status(200).json({ success: true, message: 'Supplier offer deleted.', data: { id } });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: { code: 'LISTING_DELETE_FAILED', message: 'Failed to delete supplier offer.' } });
     }
   }
 }

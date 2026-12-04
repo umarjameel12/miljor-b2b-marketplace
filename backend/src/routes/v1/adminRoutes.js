@@ -40,6 +40,20 @@ router.put(
   (req, res) => adminController.verifySupplier(req, res)
 );
 
+// List pending verified-supplier profile change requests
+router.get(
+  '/suppliers/profile-changes/pending',
+  authorizeVerification,
+  (req, res) => adminController.getPendingProfileChanges(req, res)
+);
+
+// Approve or reject verified-supplier profile change request
+router.put(
+  '/suppliers/profile-changes/:requestId/review',
+  authorizeVerification,
+  (req, res) => adminController.reviewProfileChange(req, res)
+);
+
 // ---------------------------------------------------------------------------
 // Catalog Governance & Moderation Routes (Package E2)
 // ---------------------------------------------------------------------------
@@ -61,6 +75,12 @@ router.put(
   (req, res) => catalogController.adminUpdateCategory(req, res)
 );
 
+router.delete(
+  '/catalog/categories/:id',
+  authorizeCatalogAdmin,
+  (req, res) => catalogController.adminDeleteCategory(req, res)
+);
+
 router.get(
   '/catalog/families',
   authorizeCatalogAdmin,
@@ -77,6 +97,12 @@ router.put(
   '/catalog/families/:id',
   authorizeCatalogAdmin,
   (req, res) => catalogController.adminUpdateFamily(req, res)
+);
+
+router.delete(
+  '/catalog/families/:id',
+  authorizeCatalogAdmin,
+  (req, res) => catalogController.adminDeleteFamily(req, res)
 );
 
 router.post(
@@ -148,6 +174,48 @@ router.put(
   '/subscriptions/plans/:planCode',
   authorize('SUPER_ADMIN', 'OPERATIONS_ADMIN', 'ADMIN'),
   (req, res) => subscriptionController.adminUpdatePlan(req, res)
+);
+
+router.get(
+  '/subscriptions/pending',
+  authorizeOperations,
+  (req, res) => subscriptionController.listPendingApprovals(req, res)
+);
+
+router.post(
+  '/subscriptions/:subscriptionId/approve',
+  authorize('SUPER_ADMIN', 'OPERATIONS_ADMIN', 'FINANCE_ADMIN', 'ADMIN'),
+  (req, res) => subscriptionController.adminApproveSubscription(req, res)
+);
+
+router.post(
+  '/subscriptions/:subscriptionId/reject',
+  authorize('SUPER_ADMIN', 'OPERATIONS_ADMIN', 'FINANCE_ADMIN', 'ADMIN'),
+  (req, res) => subscriptionController.adminRejectSubscription(req, res)
+);
+
+router.get(
+  '/subscriptions/refunds',
+  authorizeOperations,
+  (req, res) => subscriptionController.adminListRejectedRefunds(req, res)
+);
+
+router.post(
+  '/subscriptions/:subscriptionId/refund/retry',
+  authorize('SUPER_ADMIN', 'OPERATIONS_ADMIN', 'FINANCE_ADMIN', 'ADMIN'),
+  (req, res) => subscriptionController.adminRetrySubscriptionRefund(req, res)
+);
+
+router.post(
+  '/subscriptions/:subscriptionId/refund/sync',
+  authorize('SUPER_ADMIN', 'OPERATIONS_ADMIN', 'FINANCE_ADMIN', 'ADMIN'),
+  (req, res) => subscriptionController.adminSyncSubscriptionRefund(req, res)
+);
+
+router.post(
+  '/subscriptions/:subscriptionId/refund/manual-reconcile',
+  authorize('SUPER_ADMIN', 'OPERATIONS_ADMIN', 'FINANCE_ADMIN', 'ADMIN'),
+  (req, res) => subscriptionController.adminManualReconcileRefund(req, res)
 );
 
 module.exports = router;

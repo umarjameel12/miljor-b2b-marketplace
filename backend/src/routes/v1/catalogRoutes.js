@@ -49,6 +49,13 @@ router.put(
   (req, res) => catalogController.updateCatalogRequest(req, res)
 );
 
+router.delete(
+  '/requests/:id',
+  protect,
+  authorize('SUPPLIER'),
+  (req, res) => catalogController.deleteCatalogRequest(req, res)
+);
+
 // ---------------------------------------------------------------------------
 // 3. Supplier-Owned Products & Physical SKUs (Levels 3 & 4 — Authenticated Suppliers)
 // ---------------------------------------------------------------------------
@@ -95,6 +102,20 @@ router.post(
 );
 
 router.post(
+  '/supplier-products/:id/restore',
+  protect,
+  authorize('SUPPLIER'),
+  (req, res) => catalogController.restoreSupplierProduct(req, res)
+);
+
+router.delete(
+  '/supplier-products/:id',
+  protect,
+  authorize('SUPPLIER'),
+  (req, res) => catalogController.deleteSupplierProduct(req, res)
+);
+
+router.post(
   '/supplier-skus',
   protect,
   authorize('SUPPLIER'),
@@ -134,6 +155,20 @@ router.post(
   protect,
   authorize('SUPPLIER'),
   (req, res) => catalogController.archiveSupplierSku(req, res)
+);
+
+router.post(
+  '/supplier-skus/:id/restore',
+  protect,
+  authorize('SUPPLIER'),
+  (req, res) => catalogController.restoreSupplierSku(req, res)
+);
+
+router.delete(
+  '/supplier-skus/:id',
+  protect,
+  authorize('SUPPLIER'),
+  (req, res) => catalogController.deleteSupplierSku(req, res)
 );
 
 module.exports = router;

@@ -5,6 +5,7 @@
 // All quantities are exact decimal strings and must be checked again against
 // the published supplier SKU purchasing-unit/increment when quotes are awarded.
 const exact = require('./exactDecimal');
+const timing = require('./procurementTimingPolicy');
 
 const OWNERSHIP = new Set(['SINGLE_BUYER', 'COLLECTIVE']);
 const FREQUENCY = new Set(['ONE_TIME', 'WEEKLY', 'MONTHLY']);
@@ -82,21 +83,46 @@ function normalizeRequestDraft(payload) {
     if (!Number.isSafeInteger(familyId) || familyId <= 0 || typeof item.family_id === 'boolean') {
       throw err('INVALID_PROCUREMENT_FAMILY', `Item ${index + 1} requires a valid product family.`);
     }
+    let itemTargetPrice = null;
+    if (item.target_price_pkr !== undefined && item.target_price_pkr !== null && item.target_price_pkr !== '') {
+      try {
+        const normalizedItemPrice = exact.toCanonical(item.target_price_pkr, 2);
+        if (!exact.exactDecimalGte(normalizedItemPrice, '0.01', 2) || normalizedItemPrice.split('.')[0].length > 10) {
+          throw new Error('invalid');
+        }
+        itemTargetPrice = normalizedItemPrice;
+      } catch {
+        throw err('INVALID_PROCUREMENT_TARGET_PRICE', `Item ${index + 1} target price must be a positive PKR amount with at most two decimals.`);
+      }
+    }
     return {
       family_id: familyId,
       quantity: exactQuantity(item.quantity, unit),
       unit,
       requirements: textField(item.requirements, 'requirements', 2000),
+      target_price_pkr: itemTargetPrice,
       allow_substitutions: item.allow_substitutions === true,
     };
   });
-  const quoteDeadline = payload.quote_deadline == null ? null : deadline(payload.quote_deadline);
-  const joinDeadline = payload.join_deadline == null ? null : deadline(payload.join_deadline);
+  const nowMs = Date.now();
+  let joinDeadline = payload.join_deadline == null ? null : deadline(payload.join_deadline);
   if (ownership === 'SINGLE_BUYER' && joinDeadline) {
     throw err('INVALID_PROCUREMENT_JOIN', 'Only collective requests may have join deadlines.');
   }
-  if (ownership === 'COLLECTIVE' && !joinDeadline) {
-    throw err('PROCUREMENT_JOIN_DEADLINE_REQUIRED', 'Collective requests need a join deadline.');
+  if (ownership === 'COLLECTIVE') {
+    if (!joinDeadline) {
+      joinDeadline = timing.defaultFormationDeadlineUtc(nowMs);
+    }
+    const joinMs = Date.parse(joinDeadline);
+    const maxJoinMs = nowMs + timing.GROUP_FORMATION_MAX_HOURS * 3600000 + 60000;
+    if (joinMs > maxJoinMs) {
+      throw err('GROUP_FORMATION_MAX_EXCEEDED', `Group formation deadline cannot exceed ${timing.GROUP_FORMATION_MAX_HOURS} hours from creation.`);
+    }
+  }
+  let quoteDeadline = payload.quote_deadline == null ? null : deadline(payload.quote_deadline);
+  if (!quoteDeadline) {
+    const baseMs = joinDeadline ? Date.parse(joinDeadline) : nowMs;
+    quoteDeadline = timing.defaultQuotationDeadlineUtc(baseMs);
   }
   if (quoteDeadline && joinDeadline && Date.parse(quoteDeadline) <= Date.parse(joinDeadline)) {
     throw err('INVALID_PROCUREMENT_DEADLINE', 'Quote deadline must follow the collective join deadline.');

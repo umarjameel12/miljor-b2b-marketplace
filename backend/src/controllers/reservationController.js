@@ -251,7 +251,7 @@ class ReservationController {
           success: false,
           error: {
             code: 'ACTIVE_RESERVATION_EXISTS',
-            message: 'You already have an active reservation in this pool. Quantity modifications and cancellations will be available in Part 4C.',
+            message: 'You already have an active reservation in this pool. Cancel the existing reservation first if you want to reserve a different quantity.',
             existing_reservation: {
               id: existingRes[0].id,
               reservation_code: existingRes[0].reservation_code,
@@ -308,42 +308,34 @@ class ReservationController {
       const pricingEval = tierPricingService.calculateApplicablePrice(tiers, newAggregateQty, suppMinQty);
       const estimatedUnitPrice = pricingEval.price;
       const estimatedSubtotal = Number((requestedQty * estimatedUnitPrice).toFixed(2));
+      const { computeDepositSummary } = require('../services/reservationDepositService');
+      const { depositPercent, depositAmount, freezeAt } = computeDepositSummary(estimatedSubtotal, pool.expires_at);
 
-      // 10. Insert Reservation
+      // 10. Insert Reservation in PENDING_DEPOSIT (counts toward pool demand only after 20% Safepay deposit is verified)
       const reservation_code = 'MJ-RES-' + Math.floor(100000 + Math.random() * 900000);
       const [resResult] = await connection.query(
         `INSERT INTO reservations 
-          (reservation_code, pool_id, buyer_id, quantity, unit_price, total_price, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'RESERVED', NOW(), NOW())`,
-        [reservation_code, parsedPoolId, buyer_id, requestedQty, estimatedUnitPrice, estimatedSubtotal]
+          (reservation_code, pool_id, buyer_id, quantity, unit_price, total_price,
+           deposit_percent, deposit_amount, deposit_status, freeze_at, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, 'PENDING_DEPOSIT', NOW(), NOW())`,
+        [
+          reservation_code,
+          parsedPoolId,
+          buyer_id,
+          requestedQty,
+          estimatedUnitPrice,
+          estimatedSubtotal,
+          depositPercent,
+          depositAmount,
+          freezeAt
+        ]
       );
       const reservationId = resResult.insertId;
 
-      // 11. Update Pool Current Aggregate Quantity & Prices
-      const nextTierPrice = pricingEval.nextTier ? Number(pricingEval.nextTier.price_per_unit) : null;
-      await connection.query(
-        `UPDATE pools
-         SET current_qty = ?, current_price_per_unit = ?, next_tier_price = ?, updated_at = NOW()
-         WHERE id = ?`,
-        [newAggregateQty, estimatedUnitPrice, nextTierPrice, parsedPoolId]
-      );
-
-      // 12. Retroactive repricing for other active RESERVED reservations in the pool
-      // OBS-18: ONLY reprice reservations in 'RESERVED' status with locked_unit_price IS NULL.
-      // Never overwrite locked_unit_price, locked_total_price, CONFIRMED, or PAID reservations!
-      if (estimatedUnitPrice < Number(pool.current_price_per_unit)) {
-        await connection.query(
-          `UPDATE reservations
-           SET unit_price = ?, total_price = ROUND(quantity * ?, 2), updated_at = NOW()
-           WHERE pool_id = ? AND status = 'RESERVED' AND locked_unit_price IS NULL AND id != ?`,
-          [estimatedUnitPrice, estimatedUnitPrice, parsedPoolId, reservationId]
-        );
-      }
-
-      // 13. System Audit Log within transaction
+      // 11. System Audit Log within transaction (Pool aggregate demand updates when Safepay verifies 20% deposit)
       await connection.query(
         `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, new_value)
-         VALUES (?, 'BUYER', 'RESERVATION_CREATED', 'reservations', ?, ?)`,
+         VALUES (?, 'BUYER', 'RESERVATION_PENDING_DEPOSIT_CREATED', 'reservations', ?, ?)`,
         [
           buyer_id,
           reservationId,
@@ -353,52 +345,34 @@ class ReservationController {
             quantity: requestedQty,
             unit_price: estimatedUnitPrice,
             total_price: estimatedSubtotal,
+            deposit_percent: depositPercent,
+            deposit_amount: depositAmount,
+            freeze_at: freezeAt,
             idempotency_key: req.idempotency ? req.idempotency.key : null
           })
         ]
       );
 
-      // 14. Transactionally link idempotency record to created reservation
+      // 12. Transactionally link idempotency record to created reservation
       if (req.idempotency && req.idempotency.setResource) {
         await req.idempotency.setResource('reservations', reservationId, connection);
       }
-
-      // 14b. Record durable business events (Part 4C.2B)
-      const prevTierEval = tierPricingService.calculateApplicablePrice(tiers, currentAggregateQty, suppMinQty);
-      await reservationEventService.recordReservationMutationEvents({
-        connection,
-        poolId: parsedPoolId,
-        reservationId,
-        buyerId: buyer_id,
-        mutationType: 'CREATE',
-        previousQty: 0,
-        newQty: requestedQty,
-        previousUnitPrice: Number(pool.current_price_per_unit || 0),
-        newUnitPrice: estimatedUnitPrice,
-        previousAggregateQty: currentAggregateQty,
-        newAggregateQty,
-        supplierMinQty: suppMinQty,
-        targetQty,
-        previousTierIndex: currentAggregateQty > 0 ? prevTierEval.tierIndex : null,
-        newTierIndex: pricingEval.tierIndex,
-        idempotencyKey: req.idempotency ? req.idempotency.key : null,
-        metadata: {
-          pool_code: pool.pool_code,
-          reservation_code
-        }
-      });
 
       await connection.commit();
       connection.release();
       connection = null;
 
-      // 15. Formulate Transparent B2B Response
-      const remainingCapacityAfter = Math.max(0, Number((effectiveCap - newAggregateQty).toFixed(4)));
+      // 13. Formulate Transparent B2B Response
+      const remainingCapacityAfter = Math.max(0, Number((effectiveCap - currentAggregateQty).toFixed(4)));
 
       return res.status(201).json({
         success: true,
-        message: 'Quantity reserved successfully in pool',
+        message: 'Reservation created. Complete the 20% Safepay commitment deposit to activate your slot in this pool.',
         data: {
+          deposit_required: true,
+          deposit_percent: depositPercent,
+          deposit_amount: depositAmount,
+          freeze_at: freezeAt,
           reservation: {
             id: reservationId,
             reservation_code,
@@ -408,7 +382,11 @@ class ReservationController {
             quantity: requestedQty,
             unit_price: estimatedUnitPrice,
             total_price: estimatedSubtotal,
-            status: 'RESERVED',
+            deposit_percent: depositPercent,
+            deposit_amount: depositAmount,
+            deposit_status: 'PENDING',
+            freeze_at: freezeAt,
+            status: 'PENDING_DEPOSIT',
             created_at: new Date()
           },
           pool: {
@@ -468,7 +446,7 @@ class ReservationController {
           success: false,
           error: {
             code: 'ACTIVE_RESERVATION_EXISTS',
-            message: 'You already have an active reservation in this pool. Quantity modifications and cancellations will be available in Part 4C.'
+            message: 'You already have an active reservation in this pool. Cancel the existing reservation first if you want to reserve a different quantity.'
           }
         });
       }
@@ -1232,15 +1210,50 @@ class ReservationController {
         });
       }
 
-      // Check reservation status: Only RESERVED status can be cancelled
-      if (targetReservation.status !== 'RESERVED') {
+      // Check reservation status: Only PENDING_DEPOSIT or RESERVED status can be cancelled
+      if (!['PENDING_DEPOSIT', 'RESERVED'].includes(targetReservation.status)) {
         await connection.rollback();
         connection.release();
         return res.status(422).json({
           success: false,
           error: {
             code: 'RESERVATION_NOT_CANCELLABLE',
-            message: `Cannot cancel a reservation in '${targetReservation.status}' status. Only active RESERVED reservations may be cancelled.`
+            message: `Cannot cancel a reservation in '${targetReservation.status}' status. Only PENDING_DEPOSIT or active RESERVED reservations may be cancelled.`
+          }
+        });
+      }
+
+      if (targetReservation.status === 'PENDING_DEPOSIT') {
+        await connection.query(
+          "UPDATE reservations SET status = 'CANCELLED', deposit_status = 'NOT_REQUIRED', updated_at = NOW() WHERE id = ?",
+          [reservationId]
+        );
+        await connection.commit();
+        connection.release();
+        return res.status(200).json({
+          success: true,
+          message: 'Unpaid deposit reservation cancelled.',
+          data: {
+            reservation: {
+              id: targetReservation.id,
+              reservation_code: targetReservation.reservation_code,
+              status: 'CANCELLED',
+              deposit_status: 'NOT_REQUIRED'
+            }
+          }
+        });
+      }
+
+      const { isInsideCancellationFreezeWindow } = require('../services/reservationDepositService');
+      if (isInsideCancellationFreezeWindow(targetReservation)) {
+        await connection.rollback();
+        connection.release();
+        return res.status(409).json({
+          success: false,
+          error: {
+            code: 'CANCELLATION_FREEZE_ACTIVE',
+            message: 'Cancellation is locked within 2 hours of pool cutoff because your 20% commitment deposit backs this pool target.',
+            freeze_at: targetReservation.freeze_at
           }
         });
       }
@@ -1291,11 +1304,18 @@ class ReservationController {
       const pricingEval = tierPricingService.calculateApplicablePrice(tiers, newAggregateQty, suppMinQty);
       const applicableUnitPrice = pricingEval.price;
 
-      // 3. Mark reservation CANCELLED
+      // 3. Mark reservation CANCELLED (and queue 20% deposit for refund if paid)
+      const nextDepositStatus = targetReservation.deposit_status === 'PAID' ? 'REFUND_PENDING' : targetReservation.deposit_status;
       await connection.query(
-        "UPDATE reservations SET status = 'CANCELLED', updated_at = NOW() WHERE id = ?",
-        [reservationId]
+        "UPDATE reservations SET status = 'CANCELLED', deposit_status = ?, updated_at = NOW() WHERE id = ?",
+        [nextDepositStatus, reservationId]
       );
+      if (targetReservation.deposit_status === 'PAID' && targetReservation.deposit_payment_id) {
+        await connection.query(
+          "UPDATE payments SET status = 'REFUND_PENDING', updated_at = NOW() WHERE id = ? AND status = 'PAID'",
+          [targetReservation.deposit_payment_id]
+        );
+      }
 
       // 4. Retroactively reprice remaining active RESERVED reservations
       await connection.query(
@@ -1626,17 +1646,26 @@ class ReservationController {
         const snap = snapshotMap.get(r.pool_id);
         const isPoolActive = snap ? snap.status === 'ACTIVE' : r.pool_status === 'ACTIVE';
         const isPoolExpired = snap ? snap.is_expired : (new Date(r.expires_at) <= new Date());
+        const isPendingDeposit = r.status === 'PENDING_DEPOSIT';
         const isReserved = r.status === 'RESERVED';
         const isPriceLocked = r.locked_unit_price !== null || r.locked_total_price !== null;
+        const { isInsideCancellationFreezeWindow } = require('../services/reservationDepositService');
+        const inFreezeWindow = isInsideCancellationFreezeWindow(r);
 
         const canModify = isReserved && isPoolActive && !isPoolExpired && !isPriceLocked;
-        const canCancel = isReserved && isPoolActive && !isPoolExpired && !isPriceLocked;
+        const canCancel = (isPendingDeposit || (isReserved && !inFreezeWindow)) && isPoolActive && !isPoolExpired && !isPriceLocked;
+        const canPayDeposit = isPendingDeposit && isPoolActive && !isPoolExpired;
 
         return {
           ...r,
           quantity: Number(r.quantity),
           unit_price: Number(r.unit_price),
           total_price: Number(r.total_price),
+          deposit_percent: Number(r.deposit_percent ?? 20),
+          deposit_amount: Number(r.deposit_amount ?? 0),
+          deposit_status: r.deposit_status || 'NOT_REQUIRED',
+          freeze_at: r.freeze_at || null,
+          in_freeze_window: inFreezeWindow,
           locked_unit_price: r.locked_unit_price !== null ? Number(r.locked_unit_price) : null,
           locked_total_price: r.locked_total_price !== null ? Number(r.locked_total_price) : null,
           specification: {
@@ -1657,7 +1686,8 @@ class ReservationController {
           } : null,
           permissions: {
             can_modify: canModify,
-            can_cancel: canCancel
+            can_cancel: canCancel,
+            can_pay_deposit: canPayDeposit
           }
         };
       });
@@ -1836,6 +1866,63 @@ class ReservationController {
       return res.status(500).json({
         success: false,
         error: { code: 'SERVER_ERROR', message: 'Failed to convert commitment into order' }
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // POST /api/v1/reservations/:id/deposit/checkout — Initiate 20% Safepay Deposit
+  // ---------------------------------------------------------------------------
+  async initiateDepositCheckout(req, res) {
+    try {
+      const { ReservationDepositService } = require('../services/reservationDepositService');
+      const idempotencyKey = req.headers['x-idempotency-key'] || null;
+      const { redirect_url, cancel_url } = req.body || {};
+      const data = await ReservationDepositService.initiateDepositCheckout({
+        reservationId: req.params.id,
+        actor: req.user,
+        idempotencyKey,
+        redirectUrl: redirect_url || null,
+        cancelUrl: cancel_url || null
+      });
+      return res.status(200).json({ success: true, data });
+    } catch (error) {
+      if (error.statusCode) {
+        return res.status(error.statusCode).json({
+          success: false,
+          error: { code: error.code || 'DEPOSIT_CHECKOUT_ERROR', message: error.message }
+        });
+      }
+      console.error('initiateDepositCheckout Error:', error);
+      return res.status(500).json({
+        success: false,
+        error: { code: 'SERVER_ERROR', message: 'Failed to initiate 20% deposit checkout' }
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // POST /api/v1/reservations/:id/deposit/reconcile — Verify 20% Safepay Deposit
+  // ---------------------------------------------------------------------------
+  async reconcileDepositPayment(req, res) {
+    try {
+      const { ReservationDepositService } = require('../services/reservationDepositService');
+      const data = await ReservationDepositService.reconcileDepositPayment({
+        reservationId: req.params.id,
+        actor: req.user
+      });
+      return res.status(200).json({ success: true, data });
+    } catch (error) {
+      if (error.statusCode) {
+        return res.status(error.statusCode).json({
+          success: false,
+          error: { code: error.code || 'DEPOSIT_RECONCILE_ERROR', message: error.message }
+        });
+      }
+      console.error('reconcileDepositPayment Error:', error);
+      return res.status(500).json({
+        success: false,
+        error: { code: 'SERVER_ERROR', message: 'Failed to reconcile 20% deposit payment' }
       });
     }
   }

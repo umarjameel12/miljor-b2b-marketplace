@@ -39,12 +39,16 @@ class SupplierProfileController {
 
       return res.status(200).json({
         success: true,
-        message: result.reReviewTriggered
-          ? 'Profile updated successfully. Material changes submitted for verification re-review.'
-          : 'Supplier business profile updated successfully',
+        message: result.pendingApproval
+          ? 'Profile changes submitted for Admin approval. Your existing verified profile remains active until approved.'
+          : result.noChanges
+            ? 'No profile changes detected.'
+            : 'Supplier business profile updated successfully',
         data: {
           profile: result.profile,
-          re_review_triggered: result.reReviewTriggered
+          re_review_triggered: result.reReviewTriggered,
+          pending_approval: Boolean(result.pendingApproval),
+          change_request: result.changeRequest || null
         }
       });
     } catch (error) {

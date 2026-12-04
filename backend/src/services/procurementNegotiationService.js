@@ -5,6 +5,7 @@
 const crypto=require('node:crypto');
 const db=require('../config/db');
 const exact=require('./exactDecimal');
+const timingPolicy=require('./procurementTimingPolicy');
 
 const fail=(code,message,statusCode=400)=>Object.assign(new Error(message),{code,statusCode});
 const id=value=>{
@@ -39,8 +40,9 @@ class ProcurementNegotiationService{
   async requestBetterOffer(buyerId,requestId,quoteId,payload,rawKey){
     const buyer=id(buyerId),rid=id(requestId),qid=id(quoteId),idem=key(rawKey);
     const requestedVersion=id(payload?.version_number);
+    const requestItemId=payload?.request_item_id!=null?id(payload.request_item_id):null;
     const input={message:message(payload?.message),target_total:money(payload?.target_total)};
-    const hash=crypto.createHash('sha256').update(JSON.stringify({rid,qid,requestedVersion,...input})).digest('hex');
+    const hash=crypto.createHash('sha256').update(JSON.stringify({rid,qid,requestedVersion,requestItemId,...input})).digest('hex');
     const conn=await this.database.getConnection();
     try{
       await conn.beginTransaction();
@@ -91,17 +93,18 @@ class ProcurementNegotiationService{
       const [inserted]=await conn.query(
         `INSERT INTO procurement_quote_negotiations
          (request_id,quote_id,buyer_id,supplier_id,requested_version,
-          buyer_message,buyer_target_total,idempotency_key,payload_hash)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
+          negotiation_expires_at,buyer_message,buyer_target_total,idempotency_key,payload_hash)
+         VALUES (?,?,?,?,?,LEAST(?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? HOUR)),?,?,?,?)`,
         [rid,qid,buyer,quote.supplier_id,quote.current_version,
+          quote.valid_until,timingPolicy.NEGOTIATION_CONSENT_HOURS,
           input.message,input.target_total,idem,hash]);
       const [rows]=await conn.query(
-        `SELECT id,request_id,quote_id,requested_version,status,buyer_message,
+        `SELECT id,request_id,quote_id,requested_version,status,negotiation_expires_at,buyer_message,
                 buyer_target_total,created_at FROM procurement_quote_negotiations WHERE id=?`,
         [inserted.insertId]);
       await conn.query(
         'UPDATE procurement_quote_negotiations SET response_snapshot=? WHERE id=? AND buyer_id=?',
-        [JSON.stringify(rows[0]),inserted.insertId,buyer]
+        [JSON.stringify({ ...rows[0], ...(requestItemId != null ? { request_item_id: requestItemId } : {}) }), inserted.insertId, buyer]
       );
       await conn.commit();
       return {negotiation:rows[0],is_replay:false};
@@ -117,11 +120,32 @@ class ProcurementNegotiationService{
       'SELECT id FROM procurement_requests WHERE id=? AND buyer_id=?',[rid,buyer]);
     if(!owned.length)throw fail('REQUEST_NOT_FOUND','Request not found.',404);
     const [rows]=await this.database.query(
-      `SELECT id,request_id,quote_id,supplier_id,requested_version,status,
-              buyer_message,buyer_target_total,responded_version,created_at,responded_at
-       FROM procurement_quote_negotiations WHERE request_id=?
-       ORDER BY created_at DESC,id DESC LIMIT 100`,[rid]);
-    return rows;
+      `SELECT n.id,n.request_id,n.quote_id,n.supplier_id,n.requested_version,n.status,
+              n.buyer_message,n.buyer_target_total,n.responded_version,n.response_snapshot,
+              n.created_at,n.responded_at,
+              ql.request_item_id AS line_request_item_id,ql.unit_price AS line_unit_price
+       FROM procurement_quote_negotiations n
+       LEFT JOIN procurement_quote_versions v
+         ON v.quote_id=n.quote_id AND v.version_number=n.requested_version
+       LEFT JOIN procurement_quote_lines ql
+         ON ql.id=(SELECT ql2.id FROM procurement_quote_lines ql2
+                   WHERE ql2.quote_version_id=v.id
+                     AND (JSON_EXTRACT(n.response_snapshot,'$.request_item_id') IS NULL
+                          OR ql2.request_item_id=CAST(JSON_UNQUOTE(JSON_EXTRACT(n.response_snapshot,'$.request_item_id')) AS UNSIGNED))
+                   ORDER BY ql2.id ASC LIMIT 1)
+       WHERE n.request_id=?
+       ORDER BY n.created_at DESC,n.id DESC LIMIT 100`,[rid]);
+    return rows.map((row)=>{
+      let snap=null;
+      try{snap=typeof row.response_snapshot==='string'?JSON.parse(row.response_snapshot):row.response_snapshot;}catch{snap=null;}
+      return {
+        ...row,
+        request_item_id:snap?.request_item_id??row.line_request_item_id??null,
+        quoted_unit_price:row.line_unit_price??null,
+        supplier_decision:snap?.supplier_decision??null,
+        supplier_proposed_unit_price:snap?.supplier_proposed_unit_price??null
+      };
+    });
   }
   async forSupplier(supplierId){
     const supplier=id(supplierId);
@@ -146,12 +170,20 @@ class ProcurementNegotiationService{
     );
     const [rows] = await this.database.query(
       `SELECT n.id, n.request_id, n.quote_id, n.requested_version, n.status,
-              n.buyer_message, n.buyer_target_total, n.responded_version,
+              n.buyer_message, n.buyer_target_total, n.responded_version, n.response_snapshot,
               n.created_at, n.responded_at,
-              v.quoted_total
+              ql.request_item_id AS line_request_item_id, ql.unit_price AS line_unit_price
        FROM procurement_quote_negotiations n
        LEFT JOIN procurement_quote_versions v
          ON v.quote_id = n.quote_id AND v.version_number = n.requested_version
+       LEFT JOIN procurement_quote_lines ql
+         ON ql.id = (
+           SELECT ql2.id FROM procurement_quote_lines ql2
+           WHERE ql2.quote_version_id = v.id
+             AND (JSON_EXTRACT(n.response_snapshot, '$.request_item_id') IS NULL
+                  OR ql2.request_item_id = CAST(JSON_UNQUOTE(JSON_EXTRACT(n.response_snapshot, '$.request_item_id')) AS UNSIGNED))
+           ORDER BY ql2.id ASC LIMIT 1
+         )
        WHERE n.supplier_id = ?
        ORDER BY n.created_at DESC, n.id DESC
        LIMIT ? OFFSET ?`,
@@ -159,21 +191,29 @@ class ProcurementNegotiationService{
     );
 
     // Strictly no buyer identity, contact or private delivery address.
-    const counteroffers = rows.map((row) => ({
-      id: row.id,
-      request_id: row.request_id,
-      quote_id: row.quote_id,
-      request_item_id: row.requested_version,
-      requested_version: row.requested_version,
-      responded_version: row.responded_version,
-      quoted_unit_price: row.quoted_total ?? null,
-      buyer_proposed_unit_price: row.buyer_target_total ?? null,
-      buyer_message: row.buyer_message,
-      decision: row.status,
-      status: row.status,
-      created_at: row.created_at,
-      responded_at: row.responded_at,
-    }));
+    const counteroffers = rows.map((row) => {
+      let snap = null;
+      try {
+        snap = typeof row.response_snapshot === 'string' ? JSON.parse(row.response_snapshot) : row.response_snapshot;
+      } catch { snap = null; }
+      return {
+        id: row.id,
+        request_id: row.request_id,
+        quote_id: row.quote_id,
+        request_item_id: snap?.request_item_id ?? row.line_request_item_id ?? null,
+        requested_version: row.requested_version,
+        responded_version: row.responded_version,
+        quoted_unit_price: row.line_unit_price ?? null,
+        buyer_proposed_unit_price: row.buyer_target_total ?? null,
+        supplier_decision: snap?.supplier_decision ?? null,
+        supplier_proposed_unit_price: snap?.supplier_proposed_unit_price ?? null,
+        buyer_message: row.buyer_message,
+        decision: snap?.supplier_decision || row.status,
+        status: row.status,
+        created_at: row.created_at,
+        responded_at: row.responded_at,
+      };
+    });
 
     return {
       counteroffers,
@@ -200,30 +240,73 @@ class ProcurementNegotiationService{
     try {
       await conn.beginTransaction();
       const [rows] = await conn.query(
-        `SELECT id, request_id, quote_id, buyer_id, supplier_id, status
-         FROM procurement_quote_negotiations
-         WHERE id = ? AND supplier_id = ? FOR UPDATE`,
+        `SELECT n.id, n.request_id, n.quote_id, n.buyer_id, n.supplier_id,
+                n.requested_version, n.status, n.negotiation_expires_at, n.response_snapshot,
+                q.status AS quote_status, v.valid_until AS version_valid_until,
+                r.status AS request_status, r.quote_deadline AS request_quote_deadline
+         FROM procurement_quote_negotiations n
+         LEFT JOIN procurement_quotes q ON q.id = n.quote_id
+         LEFT JOIN procurement_quote_versions v
+           ON v.quote_id = n.quote_id AND v.version_number = n.requested_version
+         LEFT JOIN procurement_requests r ON r.id = n.request_id
+         WHERE n.id = ? AND n.supplier_id = ? FOR UPDATE`,
         [oid, supplier]
       );
       if (!rows.length) {
         throw fail('COUNTEROFFER_NOT_FOUND', 'Counteroffer not found.', 404);
       }
       const offer = rows[0];
+      if (!offer.quote_status || !offer.version_valid_until || !offer.request_status) {
+        throw fail('QUOTE_NOT_FOUND', 'Linked quote or request record not found.', 404);
+      }
+      if (offer.quote_status !== 'ACTIVE') {
+        throw fail('QUOTE_NOT_ACTIVE', 'Cannot respond to a withdrawn or inactive quotation.', 409);
+      }
+      if (offer.request_status !== 'OPEN') {
+        throw fail('REQUEST_NOT_OPEN', 'Procurement request is no longer open.', 409);
+      }
+      const [[clock]] = await conn.query(
+        'SELECT (? > UTC_TIMESTAMP()) AS quote_valid, (? > UTC_TIMESTAMP()) AS request_open, (? IS NULL OR ? >= UTC_TIMESTAMP()) AS neg_open',
+        [offer.version_valid_until, offer.request_quote_deadline, offer.negotiation_expires_at, offer.negotiation_expires_at]
+      );
+      if (Number(clock?.quote_valid) !== 1) {
+        throw fail('QUOTE_EXPIRED', 'Supplier quotation has expired.', 409);
+      }
+      if (Number(clock?.request_open) !== 1) {
+        throw fail('REQUEST_EXPIRED', 'Quote deadline has elapsed.', 409);
+      }
+      if (Number(clock?.neg_open) !== 1) {
+        throw fail('NEGOTIATION_EXPIRED', 'The 12-hour negotiation window has expired.', 409);
+      }
       if (offer.status !== 'OPEN') {
         throw fail('COUNTEROFFER_NOT_OPEN', 'Counteroffer has already been responded to or closed.', 409);
       }
       const nextStatus = normalizedDecision === 'REJECT' ? 'CLOSED' : 'RESPONDED';
+      let existingSnap = {};
+      try {
+        const parsed = typeof offer.response_snapshot === 'string'
+          ? JSON.parse(offer.response_snapshot)
+          : offer.response_snapshot;
+        if (parsed && typeof parsed === 'object') existingSnap = parsed;
+      } catch { existingSnap = {}; }
+      const updatedSnap = {
+        ...existingSnap,
+        supplier_decision: normalizedDecision,
+        supplier_proposed_unit_price: proposedPrice,
+        responded_at: new Date().toISOString(),
+      };
       await conn.query(
         `UPDATE procurement_quote_negotiations
-         SET status = ?, responded_at = UTC_TIMESTAMP()
+         SET status = ?, responded_at = UTC_TIMESTAMP(), response_snapshot = ?
          WHERE id = ? AND supplier_id = ?`,
-        [nextStatus, oid, supplier]
+        [nextStatus, JSON.stringify(updatedSnap), oid, supplier]
       );
       await conn.commit();
       return {
         id: oid,
         request_id: offer.request_id,
         quote_id: offer.quote_id,
+        requested_version: offer.requested_version,
         decision: normalizedDecision,
         status: nextStatus,
         proposed_unit_price: proposedPrice,

@@ -12,6 +12,7 @@
  * Enumeration of known database reservation statuses
  */
 const RESERVATION_STATUSES = Object.freeze({
+  PENDING_DEPOSIT: 'PENDING_DEPOSIT',
   RESERVED: 'RESERVED',
   CONFIRMED: 'CONFIRMED',
   PAID: 'PAID',

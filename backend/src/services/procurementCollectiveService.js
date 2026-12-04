@@ -5,6 +5,8 @@
 const crypto=require('node:crypto');
 const db=require('../config/db');
 const exact=require('./exactDecimal');
+const collectiveNotify=require('./collectiveNotificationHelper');
+const timingPolicy=require('./procurementTimingPolicy');
 const fail=(code,message,statusCode=400)=>Object.assign(new Error(message),{code,statusCode});
 const id=(v,label)=>{
   if(v==null||typeof v==='boolean'||!/^[1-9]\d*$/.test(String(v))||
@@ -73,9 +75,12 @@ class ProcurementCollectiveService{
         throw fail('COLLECTIVE_DEADLINE_REQUIRED','Join and quote deadlines are required.');
       const [[clock]]=await conn.query(
         `SELECT (? > UTC_TIMESTAMP()) AS join_open,
+             (? <= DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? HOUR)) AS join_within_max,
              (? > ?) AS quotes_follow_join`,
-        [request.join_deadline,request.quote_deadline,request.join_deadline]
+        [request.join_deadline,request.join_deadline,timingPolicy.GROUP_FORMATION_MAX_HOURS,request.quote_deadline,request.join_deadline]
       );
+      if(Number(clock?.join_within_max)!==1)
+        throw fail('GROUP_FORMATION_MAX_EXCEEDED',`Group formation deadline cannot exceed ${timingPolicy.GROUP_FORMATION_MAX_HOURS} hours.`,400);
       if(Number(clock?.join_open)!==1||Number(clock?.quotes_follow_join)!==1)
         throw fail('COLLECTIVE_DEADLINE_INVALID','Join deadline must be future and earlier than quotes.',409);
       const [existing]=await conn.query(
@@ -121,19 +126,21 @@ class ProcurementCollectiveService{
       await this._open(conn,group);
       await this._verified(conn,invitee);
       await conn.query(
-        `INSERT INTO procurement_collective_participants(group_id,buyer_id,status)
-         VALUES (?,?,'INVITED') ON DUPLICATE KEY UPDATE id=id`,
-        [gid,invitee]
+        `INSERT INTO procurement_collective_participants(group_id,buyer_id,status,invitation_expires_at)
+         VALUES (?,?,'INVITED',LEAST(?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? HOUR)))
+         ON DUPLICATE KEY UPDATE id=id`,
+        [gid,invitee,group.join_deadline,timingPolicy.INVITATION_RESPONSE_HOURS]
       );
       const [rows]=await conn.query(
-        'SELECT id,status FROM procurement_collective_participants WHERE group_id=? AND buyer_id=?',
+        'SELECT id,status,invitation_expires_at FROM procurement_collective_participants WHERE group_id=? AND buyer_id=?',
         [gid,invitee]
       );
       await conn.commit();
-      return {participant_id:rows[0].id,status:rows[0].status};
+      await collectiveNotify.notifyGroupInvited({ groupId: gid, inviteeBuyerId: invitee });
+      return {participant_id:rows[0].id,status:rows[0].status,invitation_expires_at:rows[0].invitation_expires_at};
     }catch(e){await conn.rollback();throw e;}finally{conn.release();}
   }
-  async join(buyerId,groupId,lines,rawKey){
+  async join(buyerId,groupId,lines,rawKey,{nowUtc=null}={}){
     const buyer=id(buyerId,'Buyer'),gid=id(groupId,'Group'),key=idem(rawKey);
     if(!Array.isArray(lines)||!lines.length||lines.length>50)
       throw fail('INVALID_JOIN_LINES','Choose 1–50 product lines with your own quantities.');
@@ -151,7 +158,7 @@ class ProcurementCollectiveService{
       const group=await this._group(conn,gid,true);
       await this._verified(conn,buyer);
       const [participants]=await conn.query(
-        'SELECT id,status,join_idempotency_key,join_request_hash,consent_snapshot FROM procurement_collective_participants WHERE group_id=? AND buyer_id=? FOR UPDATE',
+        'SELECT id,status,join_idempotency_key,join_request_hash,consent_snapshot,invitation_expires_at FROM procurement_collective_participants WHERE group_id=? AND buyer_id=? FOR UPDATE',
         [gid,buyer]
       );
       const participant=participants[0];
@@ -169,6 +176,13 @@ class ProcurementCollectiveService{
       if(participant.status!=='INVITED')
         throw fail('PARTICIPATION_NOT_OPEN','Your participation is no longer pending.',409);
       await this._open(conn,group);
+      if(participant.invitation_expires_at){
+        const [[invClock]]=nowUtc
+          ? await conn.query('SELECT (? <= ?) AS inv_open',[nowUtc,participant.invitation_expires_at])
+          : await conn.query('SELECT (UTC_TIMESTAMP() <= ?) AS inv_open',[participant.invitation_expires_at]);
+        if(Number(invClock?.inv_open)!==1)
+          throw fail('INVITATION_EXPIRED','Your 24-hour group invitation has expired.',409);
+      }
       const [items]=await conn.query(
         'SELECT id,family_id,unit,requirements,allow_substitutions FROM procurement_request_items WHERE request_id=? ORDER BY line_number',
         [group.request_id]
@@ -198,6 +212,12 @@ class ProcurementCollectiveService{
         [key,payloadHash,JSON.stringify(consent),participant.id]
       );
       await conn.commit();
+      await collectiveNotify.notifyBuyerJoined({
+        groupId: gid,
+        organizerBuyerId: group.organizer_buyer_id,
+        joinedBuyerId: buyer,
+        participantId: participant.id
+      });
       return {participant_id:participant.id,consent_snapshot:consent,is_replay:false};
     }catch(e){await conn.rollback();if(e.code==='ER_DUP_ENTRY')
       throw fail('PARTICIPATION_CONFLICT','Concurrent join detected; refresh before retrying.',409);
@@ -207,13 +227,42 @@ class ProcurementCollectiveService{
   async listMyInvites(buyerId){
     const buyer=id(buyerId,'Buyer');
     const [rows]=await this.database.query(
-      `SELECT p.id AS participant_id,p.group_id,p.status,g.request_id,
+      `SELECT p.id AS participant_id,p.group_id,p.status,p.invitation_expires_at,g.request_id,g.organizer_buyer_id,
         g.visibility,g.minimum_buyers,g.join_deadline,g.status AS group_status
        FROM procurement_collective_participants p
        JOIN procurement_collective_groups g ON g.id=p.group_id
        WHERE p.buyer_id=? ORDER BY p.created_at DESC LIMIT 100`,[buyer]
     );
+    const pendingGroupIds = rows.filter(r => r.group_status === 'PENDING_OWNERSHIP_TRANSFER').map(r => r.group_id);
+    const pendingByGroup = new Map();
+    if (pendingGroupIds.length) {
+      const [transfers] = await this.database.query(
+        `SELECT id, group_id, from_organizer_buyer_id, eligible_buyer_ids, declined_buyer_ids, status
+         FROM procurement_collective_ownership_transfers
+         WHERE group_id IN (?) AND status='PENDING'
+         ORDER BY id DESC`,
+        [pendingGroupIds]
+      );
+      for (const tr of transfers) {
+        if (!pendingByGroup.has(Number(tr.group_id))) pendingByGroup.set(Number(tr.group_id), tr);
+      }
+    }
     for(const row of rows){
+      row.is_organizer = Number(row.organizer_buyer_id) === buyer;
+      delete row.organizer_buyer_id;
+      const tr = pendingByGroup.get(Number(row.group_id));
+      if (tr) {
+        const eligible = typeof tr.eligible_buyer_ids === 'string' ? JSON.parse(tr.eligible_buyer_ids) : (tr.eligible_buyer_ids || []);
+        const declined = typeof tr.declined_buyer_ids === 'string' ? JSON.parse(tr.declined_buyer_ids) : (tr.declined_buyer_ids || []);
+        row.ownership_transfer = {
+          transfer_id: tr.id,
+          status: tr.status,
+          can_accept: row.status === 'JOINED' && eligible.map(Number).includes(buyer) && !declined.map(Number).includes(buyer),
+          already_declined: declined.map(Number).includes(buyer)
+        };
+      } else {
+        row.ownership_transfer = null;
+      }
       const [items]=await this.database.query(
         `SELECT id,family_id,quantity,unit,requirements
            FROM procurement_request_items WHERE request_id=? ORDER BY line_number`,
@@ -229,6 +278,388 @@ class ProcurementCollectiveService{
       }));
     }
     return rows;
+  }
+  async leave(buyerId,groupId){
+    const buyer=id(buyerId,'Buyer'),gid=id(groupId,'Group');
+    const conn=await this.database.getConnection();
+    try{
+      await conn.beginTransaction();
+      const group=await this._group(conn,gid,true);
+      await this._verified(conn,buyer);
+      const [participants]=await conn.query(
+        'SELECT id,status,left_at FROM procurement_collective_participants WHERE group_id=? AND buyer_id=? FOR UPDATE',
+        [gid,buyer]
+      );
+      const participant=participants[0];
+      if(!participant)throw fail('COLLECTIVE_PARTICIPANT_NOT_FOUND','You are not a participant in this collective.',404);
+      if(participant.status==='LEFT'){
+        await conn.commit();
+        return {participant_id:participant.id,group_id:gid,status:'LEFT',group_status:group.status,left_at:participant.left_at,is_replay:true};
+      }
+      if(group.status!=='FORMING'||participant.status==='LOCKED')
+        throw fail('COLLECTIVE_LEAVE_LOCKED','Cannot leave after group cutoff or qualification.',409);
+      await this._open(conn,group);
+      await conn.query(
+        "UPDATE procurement_collective_participants SET status='LEFT',left_at=UTC_TIMESTAMP() WHERE id=? AND group_id=?",
+        [participant.id,gid]
+      );
+      const [[remaining]]=await conn.query(
+        "SELECT COUNT(*) AS joined_count FROM procurement_collective_participants WHERE group_id=? AND status='JOINED'",
+        [gid]
+      );
+      const remainingJoined = Number(remaining?.joined_count||0);
+      const isOrganizer = Number(group.organizer_buyer_id) === buyer;
+
+      if (!isOrganizer) {
+        await conn.commit();
+        await collectiveNotify.notifyBuyerLeft({
+          groupId: gid,
+          organizerBuyerId: group.organizer_buyer_id,
+          participantId: participant.id,
+          remainingJoined
+        });
+        return {
+          participant_id:participant.id,group_id:gid,status:'LEFT',group_status:group.status,
+          remaining_joined_buyers:remainingJoined,is_replay:false
+        };
+      }
+
+      // Approved Phase 4E Policy: Organizer leaving while FORMING
+      const [eligibleRows] = await conn.query(
+        `SELECT p.buyer_id
+         FROM procurement_collective_participants p
+         JOIN users u ON u.id = p.buyer_id
+         WHERE p.group_id = ? AND p.status = 'JOINED' AND p.buyer_id <> ?
+           AND u.role = 'BUYER' AND u.is_verified = 1
+           AND u.verification_status IN ('VERIFIED','EMAIL_VERIFIED')
+           AND u.buyer_trust_status <> 'SUSPENDED'
+         ORDER BY p.id ASC FOR UPDATE`,
+        [gid, buyer]
+      );
+      const eligibleBuyerIds = eligibleRows.map((r) => Number(r.buyer_id));
+
+      if (eligibleBuyerIds.length > 0) {
+        await conn.query(
+          "UPDATE procurement_collective_groups SET status='PENDING_OWNERSHIP_TRANSFER' WHERE id=?",
+          [gid]
+        );
+        const [trIns] = await conn.query(
+          `INSERT INTO procurement_collective_ownership_transfers
+           (group_id, from_organizer_buyer_id, offered_to_buyer_id, status, eligible_buyer_ids, declined_buyer_ids, audit_snapshot)
+           VALUES (?, ?, ?, 'PENDING', ?, '[]', ?)`,
+          [
+            gid,
+            buyer,
+            eligibleBuyerIds[0],
+            JSON.stringify(eligibleBuyerIds),
+            JSON.stringify({ event: 'ORGANIZER_LEFT_OFFER_CREATED', from_organizer_buyer_id: buyer, eligible_buyer_ids: eligibleBuyerIds, at: new Date().toISOString() })
+          ]
+        );
+        await conn.commit();
+        await collectiveNotify.notifyOwnershipTransferRequested({
+          groupId: gid,
+          transferId: trIns.insertId,
+          eligibleBuyerIds
+        });
+        return {
+          participant_id: participant.id,
+          group_id: gid,
+          status: 'LEFT',
+          group_status: 'PENDING_OWNERSHIP_TRANSFER',
+          ownership_transfer_id: trIns.insertId,
+          eligible_buyer_ids: eligibleBuyerIds,
+          requires_explicit_acceptance: true,
+          remaining_joined_buyers: remainingJoined,
+          is_replay: false
+        };
+      }
+
+      // Zero eligible joined buyers -> cancel group safely
+      const [allAffected] = await conn.query(
+        'SELECT buyer_id FROM procurement_collective_participants WHERE group_id=?',
+        [gid]
+      );
+      const affectedIds = allAffected.map((r) => Number(r.buyer_id));
+      await conn.query("UPDATE procurement_collective_groups SET status='CANCELLED' WHERE id=?", [gid]);
+      await conn.query("UPDATE procurement_requests SET status='CANCELLED' WHERE id=? AND status='DRAFT'", [group.request_id]);
+      const [trCancel] = await conn.query(
+        `INSERT INTO procurement_collective_ownership_transfers
+         (group_id, from_organizer_buyer_id, status, eligible_buyer_ids, declined_buyer_ids, resolved_at, audit_snapshot)
+         VALUES (?, ?, 'CANCELLED', '[]', '[]', UTC_TIMESTAMP(), ?)`,
+        [gid, buyer, JSON.stringify({ event: 'GROUP_CANCELLED_NO_ELIGIBLE_ORGANIZER', from_organizer_buyer_id: buyer, at: new Date().toISOString() })]
+      );
+      await conn.commit();
+      await collectiveNotify.notifyGroupCancelled({
+        groupId: gid,
+        reason: 'NO_ELIGIBLE_JOINED_BUYERS',
+        affectedBuyerIds: affectedIds
+      });
+      return {
+        participant_id: participant.id,
+        group_id: gid,
+        status: 'LEFT',
+        group_status: 'CANCELLED',
+        ownership_transfer_id: trCancel.insertId,
+        reason: 'NO_ELIGIBLE_JOINED_BUYERS',
+        remaining_joined_buyers: remainingJoined,
+        is_replay: false
+      };
+    }catch(e){await conn.rollback();throw e;}finally{conn.release();}
+  }
+
+  async acceptOwnershipTransfer(buyerId, groupId, rawKey = null) {
+    const buyer = id(buyerId, 'Buyer');
+    const gid = id(groupId, 'Group');
+    const key = rawKey ? idem(rawKey) : null;
+    const conn = await this.database.getConnection();
+    try {
+      await conn.beginTransaction();
+      await this._verified(conn, buyer);
+      const group = await this._group(conn, gid, true);
+
+      const [transfers] = await conn.query(
+        `SELECT * FROM procurement_collective_ownership_transfers
+         WHERE group_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+        [gid]
+      );
+      const transfer = transfers[0];
+      if (!transfer) {
+        throw fail('OWNERSHIP_TRANSFER_NOT_FOUND', 'No ownership transfer exists for this group.', 404);
+      }
+      if (transfer.status === 'ACCEPTED') {
+        if (Number(transfer.accepted_by_buyer_id) === buyer) {
+          await conn.commit();
+          return {
+            transfer_id: transfer.id,
+            group_id: gid,
+            status: 'ACCEPTED',
+            group_status: group.status,
+            previous_organizer_buyer_id: Number(transfer.from_organizer_buyer_id),
+            new_organizer_buyer_id: buyer,
+            is_replay: true
+          };
+        }
+        throw fail('OWNERSHIP_ALREADY_TRANSFERRED', 'Another eligible buyer has already accepted organizer ownership.', 409);
+      }
+      if (group.status !== 'PENDING_OWNERSHIP_TRANSFER' || transfer.status !== 'PENDING') {
+        throw fail('OWNERSHIP_TRANSFER_CLOSED', 'Ownership transfer is no longer open.', 409);
+      }
+
+      const [partRows] = await conn.query(
+        'SELECT id, status FROM procurement_collective_participants WHERE group_id = ? AND buyer_id = ? FOR UPDATE',
+        [gid, buyer]
+      );
+      const participant = partRows[0];
+      if (!participant || participant.status !== 'JOINED') {
+        throw fail('OWNERSHIP_TRANSFER_INELIGIBLE', 'Only an active JOINED participant may accept organizer ownership.', 403);
+      }
+      const eligible = typeof transfer.eligible_buyer_ids === 'string'
+        ? JSON.parse(transfer.eligible_buyer_ids)
+        : (transfer.eligible_buyer_ids || []);
+      if (!eligible.map(Number).includes(buyer)) {
+        throw fail('OWNERSHIP_TRANSFER_INELIGIBLE', 'You are not eligible to accept ownership of this group.', 403);
+      }
+
+      const prevOrganizer = Number(transfer.from_organizer_buyer_id);
+      const prevAudit = typeof transfer.audit_snapshot === 'string'
+        ? JSON.parse(transfer.audit_snapshot)
+        : (transfer.audit_snapshot || {});
+      const updatedAudit = {
+        ...prevAudit,
+        accepted_by_buyer_id: buyer,
+        previous_organizer_buyer_id: prevOrganizer,
+        accepted_at: new Date().toISOString()
+      };
+
+      await conn.query(
+        `UPDATE procurement_collective_ownership_transfers
+         SET status = 'ACCEPTED', accepted_by_buyer_id = ?, idempotency_key = COALESCE(?, idempotency_key),
+             resolved_at = UTC_TIMESTAMP(), audit_snapshot = ?
+         WHERE id = ? AND status = 'PENDING'`,
+        [buyer, key, JSON.stringify(updatedAudit), transfer.id]
+      );
+      await conn.query(
+        `UPDATE procurement_collective_groups
+         SET organizer_buyer_id = ?, status = 'FORMING'
+         WHERE id = ?`,
+        [buyer, gid]
+      );
+      await conn.query(
+        `UPDATE procurement_requests
+         SET buyer_id = ?
+         WHERE id = ? AND status = 'DRAFT'`,
+        [buyer, group.request_id]
+      );
+
+      const [activeParts] = await conn.query(
+        "SELECT buyer_id FROM procurement_collective_participants WHERE group_id = ? AND status IN ('INVITED','JOINED','LOCKED')",
+        [gid]
+      );
+      const participantBuyerIds = activeParts.map((r) => Number(r.buyer_id));
+      await conn.commit();
+
+      await collectiveNotify.notifyOwnershipTransferred({
+        groupId: gid,
+        transferId: transfer.id,
+        fromOrganizerId: prevOrganizer,
+        newOrganizerId: buyer,
+        participantBuyerIds
+      });
+
+      return {
+        transfer_id: transfer.id,
+        group_id: gid,
+        status: 'ACCEPTED',
+        group_status: 'FORMING',
+        previous_organizer_buyer_id: prevOrganizer,
+        new_organizer_buyer_id: buyer,
+        is_replay: false
+      };
+    } catch (e) {
+      await conn.rollback();
+      throw e;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async declineOwnershipTransfer(buyerId, groupId) {
+    const buyer = id(buyerId, 'Buyer');
+    const gid = id(groupId, 'Group');
+    const conn = await this.database.getConnection();
+    try {
+      await conn.beginTransaction();
+      await this._verified(conn, buyer);
+      const group = await this._group(conn, gid, true);
+
+      const [transfers] = await conn.query(
+        `SELECT * FROM procurement_collective_ownership_transfers
+         WHERE group_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE`,
+        [gid]
+      );
+      const transfer = transfers[0];
+      if (!transfer) throw fail('OWNERSHIP_TRANSFER_NOT_FOUND', 'No ownership transfer exists for this group.', 404);
+      if (transfer.status === 'DECLINED_ALL' || transfer.status === 'CANCELLED') {
+        await conn.commit();
+        return { transfer_id: transfer.id, group_id: gid, status: transfer.status, group_status: group.status, is_replay: true };
+      }
+      if (group.status !== 'PENDING_OWNERSHIP_TRANSFER' || transfer.status !== 'PENDING') {
+        throw fail('OWNERSHIP_TRANSFER_CLOSED', 'Ownership transfer is no longer open.', 409);
+      }
+
+      const eligible = (typeof transfer.eligible_buyer_ids === 'string'
+        ? JSON.parse(transfer.eligible_buyer_ids)
+        : (transfer.eligible_buyer_ids || [])).map(Number);
+      if (!eligible.includes(buyer)) {
+        throw fail('OWNERSHIP_TRANSFER_INELIGIBLE', 'Only eligible joined buyers may decline this offer.', 403);
+      }
+      const declined = (typeof transfer.declined_buyer_ids === 'string'
+        ? JSON.parse(transfer.declined_buyer_ids)
+        : (transfer.declined_buyer_ids || [])).map(Number);
+      const alreadyDeclined = declined.includes(buyer);
+      if (!alreadyDeclined) declined.push(buyer);
+
+      const remainingEligible = eligible.filter((uid) => !declined.includes(uid));
+      const allDeclined = remainingEligible.length === 0;
+
+      if (!allDeclined) {
+        await conn.query(
+          'UPDATE procurement_collective_ownership_transfers SET declined_buyer_ids = ? WHERE id = ?',
+          [JSON.stringify(declined), transfer.id]
+        );
+        await conn.commit();
+        return {
+          transfer_id: transfer.id,
+          group_id: gid,
+          status: 'PENDING',
+          group_status: 'PENDING_OWNERSHIP_TRANSFER',
+          remaining_eligible_count: remainingEligible.length,
+          is_replay: alreadyDeclined
+        };
+      }
+
+      // All eligible buyers declined -> cancel group & release any pending reservations only
+      await conn.query(
+        `UPDATE procurement_collective_ownership_transfers
+         SET declined_buyer_ids = ?, status = 'DECLINED_ALL', resolved_at = UTC_TIMESTAMP()
+         WHERE id = ?`,
+        [JSON.stringify(declined), transfer.id]
+      );
+      await conn.query("UPDATE procurement_collective_groups SET status = 'CANCELLED' WHERE id = ?", [gid]);
+      await conn.query("UPDATE procurement_requests SET status = 'CANCELLED' WHERE id = ? AND status = 'DRAFT'", [group.request_id]);
+      await conn.query(
+        `UPDATE supplier_inventory_allocations sia
+         JOIN procurement_collective_orders co ON co.order_id = sia.reference_id
+         SET sia.status = 'RELEASED'
+         WHERE co.group_id = ? AND co.status <> 'PAID'
+           AND sia.allocation_type = 'ORDER_DIRECT' AND sia.status = 'PENDING'`,
+        [gid]
+      );
+      const [allAffected] = await conn.query(
+        'SELECT buyer_id FROM procurement_collective_participants WHERE group_id = ?',
+        [gid]
+      );
+      const affectedBuyerIds = allAffected.map((r) => Number(r.buyer_id));
+      await conn.commit();
+
+      await collectiveNotify.notifyGroupCancelled({
+        groupId: gid,
+        reason: 'ALL_ELIGIBLE_BUYERS_DECLINED_OWNERSHIP',
+        affectedBuyerIds
+      });
+
+      return {
+        transfer_id: transfer.id,
+        group_id: gid,
+        status: 'DECLINED_ALL',
+        group_status: 'CANCELLED',
+        remaining_eligible_count: 0,
+        is_replay: false
+      };
+    } catch (e) {
+      await conn.rollback();
+      throw e;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async getOwnershipTransferStatus(buyerId, groupId) {
+    const buyer = id(buyerId, 'Buyer');
+    const gid = id(groupId, 'Group');
+    const group = await this._group(this.database, gid, false);
+    const [partRows] = await this.database.query(
+      'SELECT id, status FROM procurement_collective_participants WHERE group_id = ? AND buyer_id = ?',
+      [gid, buyer]
+    );
+    if (!partRows.length && Number(group.organizer_buyer_id) !== buyer) {
+      throw fail('COLLECTIVE_FORBIDDEN', 'Only participants may inspect ownership transfer status.', 403);
+    }
+    const [transfers] = await this.database.query(
+      `SELECT id, group_id, from_organizer_buyer_id, accepted_by_buyer_id, status,
+              eligible_buyer_ids, declined_buyer_ids, requested_at, resolved_at
+       FROM procurement_collective_ownership_transfers
+       WHERE group_id = ? ORDER BY id DESC LIMIT 1`,
+      [gid]
+    );
+    const tr = transfers[0] || null;
+    if (!tr) return { group_id: gid, group_status: group.status, transfer: null };
+    const eligible = (typeof tr.eligible_buyer_ids === 'string' ? JSON.parse(tr.eligible_buyer_ids) : (tr.eligible_buyer_ids || [])).map(Number);
+    const declined = (typeof tr.declined_buyer_ids === 'string' ? JSON.parse(tr.declined_buyer_ids) : (tr.declined_buyer_ids || [])).map(Number);
+    return {
+      group_id: gid,
+      group_status: group.status,
+      transfer: {
+        transfer_id: tr.id,
+        status: tr.status,
+        from_organizer_buyer_id: Number(tr.from_organizer_buyer_id),
+        accepted_by_buyer_id: tr.accepted_by_buyer_id ? Number(tr.accepted_by_buyer_id) : null,
+        can_accept: tr.status === 'PENDING' && partRows[0]?.status === 'JOINED' && eligible.includes(buyer) && !declined.includes(buyer),
+        already_declined: declined.includes(buyer),
+        requested_at: tr.requested_at,
+        resolved_at: tr.resolved_at
+      }
+    };
   }
 }
 module.exports=new ProcurementCollectiveService();

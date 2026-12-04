@@ -546,23 +546,34 @@ class CommercialLifecycleService {
         throw err;
       }
 
-      // 2. Authoritative Fresh Database Time Evaluation (OBS-46)
-      // Must re-evaluate NOW() post-lock-wait to ensure timing is evaluated freshly while holding row lock
+      // 2. Authoritative Fresh Database Time & Target-Reached Evaluation (OBS-46 + Phase 2 Early Qualification)
       const [freshTimeRows] = await connection.query(
         `SELECT (expires_at <= NOW()) AS is_freshly_expired,
-                expires_at, NOW() AS db_now
+                expires_at, NOW() AS db_now, target_qty
          FROM pools WHERE id = ?`,
         [poolId]
       );
 
       const isExpired = Boolean(freshTimeRows[0] && freshTimeRows[0].is_freshly_expired);
-      if (!isExpired) {
-        const err = new Error('Pool participation cutoff (expires_at) has not been reached yet according to database server time');
+      const [eligibleAggRows] = await connection.query(
+        `SELECT COALESCE(SUM(quantity), 0) AS eligible_qty
+         FROM reservations
+         WHERE pool_id = ? AND status IN ('RESERVED', 'CONFIRMED', 'PAID')`,
+        [poolId]
+      );
+      const eligibleQtyNow = Number(eligibleAggRows[0]?.eligible_qty || 0);
+      const targetQtyNow = Number(freshTimeRows[0]?.target_qty || 0);
+      const targetAlreadyMet = targetQtyNow > 0 && eligibleQtyNow >= targetQtyNow;
+
+      if (!isExpired && !targetAlreadyMet) {
+        const err = new Error('Pool participation cutoff (expires_at) has not been reached yet and target is not met yet according to database server time');
         err.code = 'PREMATURE_QUALIFICATION';
         err.statusCode = 422;
         err.details = {
           expires_at: freshTimeRows[0].expires_at,
-          db_now: freshTimeRows[0].db_now
+          db_now: freshTimeRows[0].db_now,
+          eligible_qty: eligibleQtyNow,
+          target_qty: targetQtyNow
         };
         throw err;
       }
@@ -616,7 +627,7 @@ class CommercialLifecycleService {
 
       // Determine Target Lifecycle State based on Authoritative Outcome
       // Qualified -> AWAITING_SUPPLIER_CONFIRMATION
-      // Unqualified -> EXPIRED
+      // Unqualified -> EXPIRED (and queue paid 20% deposits for refund)
       let targetPoolStatus;
       let targetSnapshotStatus;
       let eventType;
@@ -629,6 +640,19 @@ class CommercialLifecycleService {
         targetPoolStatus = POOL_COMMERCIAL_STATES.EXPIRED;
         targetSnapshotStatus = 'EXPIRED';
         eventType = 'POOL_UNQUALIFIED';
+        await connection.query(
+          `UPDATE payments p
+           JOIN reservations r ON p.id = r.deposit_payment_id
+           SET p.status = 'REFUND_PENDING', p.updated_at = NOW()
+           WHERE r.pool_id = ? AND r.deposit_status = 'PAID' AND p.status = 'PAID'`,
+          [pool.id]
+        );
+        await connection.query(
+          `UPDATE reservations
+           SET deposit_status = 'REFUND_PENDING', updated_at = NOW()
+           WHERE pool_id = ? AND deposit_status = 'PAID'`,
+          [pool.id]
+        );
       }
 
       // 7. Generate Deterministic Event ID & Prepare Business Event
@@ -1219,6 +1243,19 @@ class CommercialLifecycleService {
            WHERE id = ?`,
           [nextPoolStatus, `Supplier rejected: ${rejectionReasonCode}`, pool.id]
         );
+        await connection.query(
+          `UPDATE payments p
+           JOIN reservations r ON p.id = r.deposit_payment_id
+           SET p.status = 'REFUND_PENDING', p.updated_at = NOW()
+           WHERE r.pool_id = ? AND r.deposit_status = 'PAID' AND p.status = 'PAID'`,
+          [pool.id]
+        );
+        await connection.query(
+          `UPDATE reservations
+           SET deposit_status = 'REFUND_PENDING', updated_at = NOW()
+           WHERE pool_id = ? AND deposit_status = 'PAID'`,
+          [pool.id]
+        );
       }
 
       await connection.query(
@@ -1500,10 +1537,13 @@ class CommercialLifecycleService {
 
     const snapshot = snapshots[0] || null;
     if (!snapshot || snapshot.qualification_status === 'UNQUALIFIED') {
+      const awaitingQualification = !snapshot && ['OPEN', 'ACTIVE', 'QUALIFYING'].includes(String(reservation.pool_status || '').toUpperCase());
       return {
         offer_available: false,
         reason_code: 'POOL_NOT_QUALIFIED',
-        message: 'This pool did not achieve qualification. No commercial offer is available.',
+        message: awaitingQualification
+          ? 'This pool is still open and awaiting qualification and supplier finalization. No commercial offer is issued yet.'
+          : 'This pool did not achieve qualification. No commercial offer is available.',
         reservation_id: reservation.id,
         pool_id: reservation.pool_id,
         pool_status: reservation.pool_status
@@ -2022,10 +2062,11 @@ class CommercialLifecycleService {
           [agreedUnitPrice, lockedTotalPrice, agreedUnitPrice, lockedTotalPrice, reservation.id]
         );
       } else {
-        // DECLINE: Reservation transitions to CANCELLED so it does not count as active demand
+        // DECLINE: Reservation transitions to CANCELLED and any paid 20% commitment deposit is forfeited
         await connection.query(
           `UPDATE reservations
            SET status = 'CANCELLED',
+               deposit_status = IF(deposit_status = 'PAID', 'FORFEITED', deposit_status),
                updated_at = NOW()
            WHERE id = ?`,
           [reservation.id]

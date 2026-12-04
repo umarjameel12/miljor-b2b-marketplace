@@ -104,6 +104,7 @@ class UnifiedPoolDiscoveryService {
        (!clusterModeIds||clusterModeIds.has(Number(p.id)))).map(p=>{
        const physical=eligibleMap.get(Number(p.id));
        return {type:'REGULAR',id:p.id,code:p.pool_code,status:p.status,
+         supplier_id:Number(p.supplier_id),
          product_title:physical.physical_title,supplier_name:p.supplier_name,
          supplier_sku_id:p.supplier_sku_id,supplier_listing_id:p.supplier_listing_id,
          category_id:physical.category_id,family_id:physical.family_id,unit:physical.purchasing_unit,
@@ -158,6 +159,7 @@ class UnifiedPoolDiscoveryService {
         (fulfillment==='ALL'&&modesBySupplier.has(Number(p.supplier_id))))).map(p=>{
        const t=taxonomy.get(Number(p.id));
        return {type:'FLASH',id:p.id,code:p.flash_code,status:p.status,
+         supplier_id:Number(p.supplier_id),
          product_title:p.sku_title,supplier_name:p.supplier_name,
          supplier_sku_id:p.supplier_sku_id,supplier_listing_id:p.supplier_listing_id,
          category_id:t.category_id,family_id:t.family_id,unit:p.purchasing_unit,

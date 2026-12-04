@@ -1065,7 +1065,7 @@ class FinancialSettlementService {
     try {
       // 1. Lock and fetch supplier payable with order & supplier profile
       const [payables] = await connection.query(
-        `SELECT sp.*, o.order_code, o.fulfillment_status, o.order_status,
+        `SELECT sp.*, o.order_code, o.pool_id, o.fulfillment_status, o.order_status,
                 u.is_verified AS supplier_user_verified,
                 prof.verification_status AS supplier_profile_status
          FROM supplier_payables sp
@@ -1118,6 +1118,54 @@ class FinancialSettlementService {
         throw err;
       }
 
+      // Phase 3 Cohort Escrow Hold Gate: If order belongs to a Pool, verify ALL cohort
+      // payments are PAID and ALL non-refunded deliveries are BUYER_CONFIRMED/COMPLETED.
+      if (payable.pool_id) {
+        const [cohortOrders] = await connection.query(
+          `SELECT id, order_code, payment_status, order_status, fulfillment_status
+           FROM orders
+           WHERE pool_id = ? AND order_status <> 'CANCELLED'`,
+          [payable.pool_id]
+        );
+        const unpaidOrders = cohortOrders.filter(
+          (o) => !['PAID', 'REFUNDED'].includes(o.payment_status)
+        );
+        if (unpaidOrders.length > 0) {
+          const err = new Error(
+            `Admin escrow hold active: ${unpaidOrders.length} cohort order(s) in this pool have not completed payment yet.`
+          );
+          err.code = 'COHORT_PAYMENTS_INCOMPLETE';
+          err.statusCode = 422;
+          throw err;
+        }
+        const [unconvertedRes] = await connection.query(
+          `SELECT COUNT(*) AS cnt
+           FROM reservations r
+           LEFT JOIN orders o ON o.reservation_id = r.id AND o.order_status <> 'CANCELLED'
+           WHERE r.pool_id = ? AND r.status = 'CONFIRMED' AND o.id IS NULL`,
+          [payable.pool_id]
+        );
+        if (Number(unconvertedRes[0]?.cnt || 0) > 0) {
+          const err = new Error(
+            'Admin escrow hold active: one or more confirmed buyer commitments in this pool have not completed order payment yet.'
+          );
+          err.code = 'COHORT_PAYMENTS_INCOMPLETE';
+          err.statusCode = 422;
+          throw err;
+        }
+        const unconfirmedDeliveries = cohortOrders.filter(
+          (o) => o.payment_status !== 'REFUNDED' && !['BUYER_CONFIRMED', 'COMPLETED'].includes(o.fulfillment_status)
+        );
+        if (unconfirmedDeliveries.length > 0) {
+          const err = new Error(
+            `Admin escrow hold active: ${unconfirmedDeliveries.length} order(s) in this pool are awaiting buyer delivery confirmation or failed-delivery refund resolution.`
+          );
+          err.code = 'COHORT_DELIVERIES_INCOMPLETE';
+          err.statusCode = 422;
+          throw err;
+        }
+      }
+
       // Check idempotency if key provided
       if (idempotencyKey) {
         const [existingIdem] = await connection.query(
@@ -1132,6 +1180,20 @@ class FinancialSettlementService {
             data: { disbursement: existingIdem[0] }
           };
         }
+      }
+
+      // Prevent duplicate active disbursements for the same payable
+      const [existingDisb] = await connection.query(
+        `SELECT id, disbursement_code, status FROM supplier_disbursement_instructions
+         WHERE supplier_payable_id = ? AND status IN ('PREPARED', 'APPROVED', 'CONFIRMED')
+         LIMIT 1`,
+        [payableId]
+      );
+      if (existingDisb.length > 0) {
+        const err = new Error(`Disbursement ${existingDisb[0].disbursement_code} (${existingDisb[0].status}) already exists for this payable.`);
+        err.code = 'DISBURSEMENT_ALREADY_EXISTS';
+        err.statusCode = 409;
+        throw err;
       }
 
       const disbursementCode = `DISB-${payable.order_code.slice(-8)}-${Date.now().toString().slice(-4)}`;
@@ -1340,7 +1402,14 @@ class FinancialSettlementService {
     const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
     const offset = (pageNum - 1) * limitNum;
 
-    let query = `SELECT sp.*, o.order_code, o.fulfillment_status FROM supplier_payables sp JOIN orders o ON sp.order_id = o.id WHERE sp.supplier_id = ?`;
+    let query = `SELECT sp.*, o.order_code, o.fulfillment_status, o.order_status,
+                      sdi.disbursement_code, sdi.status AS disbursement_status,
+                      sdi.amount AS disbursement_amount, sdi.approved_at AS disbursement_approved_at
+               FROM supplier_payables sp
+               JOIN orders o ON sp.order_id = o.id
+               LEFT JOIN supplier_disbursement_instructions sdi
+                 ON sdi.id = (SELECT MAX(id) FROM supplier_disbursement_instructions WHERE supplier_payable_id = sp.id)
+               WHERE sp.supplier_id = ?`;
     const params = [supplierId];
 
     if (status) {
@@ -1352,7 +1421,18 @@ class FinancialSettlementService {
     params.push(limitNum, offset);
 
     const [rows] = await db.query(query, params);
-    return { payables: rows, page: pageNum, limit: limitNum };
+    const summary = rows.reduce((acc, r) => {
+      const net = Number(r.net_payable_amount || 0);
+      const held = Number(r.held_amount || 0);
+      const avail = Number(r.available_amount || 0);
+      const isReleased = ['APPROVED', 'DISBURSED', 'COMPLETED'].includes(r.disbursement_status) || r.status === 'FULLY_DISBURSED';
+      acc.total_net_payable_pkr += net;
+      acc.held_pkr += held;
+      if (isReleased) acc.approved_payout_pkr += Number(r.disbursement_amount || net);
+      else acc.available_pkr += avail;
+      return acc;
+    }, { total_net_payable_pkr: 0, approved_payout_pkr: 0, held_pkr: 0, available_pkr: 0 });
+    return { payables: rows, summary, page: pageNum, limit: limitNum };
   }
 
   /**
@@ -1414,6 +1494,183 @@ class FinancialSettlementService {
 
     const [events] = await db.query(query, params);
     return { events, page: pageNum, limit: limitNum };
+  }
+
+  async getAdminPoolEscrowOverview() {
+    const [poolRows] = await db.query(
+      `SELECT DISTINCT p.id, p.pool_code, p.status AS pool_status, p.supplier_id,
+              u.business_name AS supplier_name, pr.title AS product_title,
+              spf.bank_name, spf.bank_account_title, spf.bank_iban
+       FROM pools p
+       JOIN orders o ON o.pool_id = p.id
+       JOIN users u ON u.id = p.supplier_id
+       LEFT JOIN supplier_profiles spf ON spf.supplier_id = p.supplier_id
+       LEFT JOIN products pr ON pr.id = p.product_id
+       WHERE o.order_status <> 'CANCELLED'
+       ORDER BY p.id DESC
+       LIMIT 50`
+    );
+
+    const ordersByPool = new Map();
+    if (poolRows.length > 0) {
+    const poolIds = poolRows.map((p) => p.id);
+    const [orderRows] = await db.query(
+      `SELECT o.id AS order_id, o.order_code, o.pool_id, o.buyer_id, o.total_amount,
+              o.payment_status, o.order_status, o.fulfillment_status, o.exception_reason,
+              bu.business_name AS buyer_business, bu.full_name AS buyer_name,
+              sp.id AS payable_id, sp.status AS payable_status, sp.available_amount, sp.held_amount, sp.disbursed_amount,
+              sdi.id AS disbursement_id, sdi.disbursement_code, sdi.status AS disbursement_status
+       FROM orders o
+       JOIN users bu ON bu.id = o.buyer_id
+       LEFT JOIN supplier_payables sp ON sp.order_id = o.id
+       LEFT JOIN supplier_disbursement_instructions sdi
+         ON sdi.id = (SELECT MAX(id) FROM supplier_disbursement_instructions WHERE supplier_payable_id = sp.id)
+       WHERE o.pool_id IN (?) AND o.order_status <> 'CANCELLED'
+       ORDER BY o.id ASC`,
+      [poolIds]
+    );
+
+    for (const row of orderRows) {
+      if (!ordersByPool.has(row.pool_id)) ordersByPool.set(row.pool_id, []);
+      ordersByPool.get(row.pool_id).push({
+        order_id: row.order_id,
+        order_code: row.order_code,
+        buyer_name: row.buyer_business || row.buyer_name || `Buyer #${row.buyer_id}`,
+        total_amount: Number(row.total_amount || 0),
+        payment_status: row.payment_status,
+        order_status: row.order_status,
+        fulfillment_status: row.fulfillment_status,
+        exception_reason: row.exception_reason || null,
+        payable_id: row.payable_id || null,
+        payable_status: row.payable_status || null,
+        available_amount: Number(row.available_amount || 0),
+        held_amount: Number(row.held_amount || 0),
+        disbursed_amount: Number(row.disbursed_amount || 0),
+        disbursement_id: row.disbursement_id || null,
+        disbursement_code: row.disbursement_code || null,
+        disbursement_status: row.disbursement_status || null
+      });
+    }
+    }
+
+    const pools = poolRows.map((p) => {
+      const orders = ordersByPool.get(p.id) || [];
+      const paidOrders = orders.filter((o) => o.payment_status === 'PAID').length;
+      const refundedOrders = orders.filter((o) => o.payment_status === 'REFUNDED').length;
+      const confirmedDeliveries = orders.filter((o) => ['BUYER_CONFIRMED', 'COMPLETED'].includes(o.fulfillment_status)).length;
+      const exceptionDeliveries = orders.filter((o) => o.fulfillment_status === 'EXCEPTION' || o.order_status === 'DISPUTED').length;
+      const totalEscrowHeld = orders
+        .filter((o) => o.payment_status === 'PAID')
+        .reduce((sum, o) => sum + o.total_amount, 0);
+
+      const allPaid = orders.length > 0 && paidOrders + refundedOrders === orders.length && paidOrders > 0;
+      const allConfirmed = orders.length > 0 && orders.every(
+        (o) => o.payment_status === 'REFUNDED' || ['BUYER_CONFIRMED', 'COMPLETED'].includes(o.fulfillment_status)
+      );
+
+      let blockingReason = null;
+      if (!allPaid) blockingReason = 'Waiting for all cohort buyers to complete payment.';
+      else if (exceptionDeliveries > 0) blockingReason = 'Failed delivery / dispute must be resolved & refunded first.';
+      else if (!allConfirmed) blockingReason = 'Waiting for all buyers to confirm delivery.';
+
+      let decryptedIban = p.bank_iban || null;
+      if (decryptedIban) {
+        try {
+          const encryptionService = require('./encryptionService');
+          if (encryptionService.isEncrypted(decryptedIban)) {
+            decryptedIban = encryptionService.decrypt(decryptedIban);
+          }
+        } catch (_) {
+          decryptedIban = null;
+        }
+      }
+
+      return {
+        ...p,
+        bank_iban: decryptedIban,
+        total_orders: orders.length,
+        paid_orders: paidOrders,
+        refunded_orders: refundedOrders,
+        confirmed_deliveries: confirmedDeliveries,
+        exception_deliveries: exceptionDeliveries,
+        total_escrow_held_pkr: Number(totalEscrowHeld.toFixed(2)),
+        can_release_payout: allPaid && allConfirmed && exceptionDeliveries === 0,
+        blocking_reason: blockingReason,
+        orders
+      };
+    });
+
+    const [directRows] = await db.query(
+      `SELECT o.id AS order_id, o.order_code, o.buyer_id, o.supplier_id, o.total_amount,
+              o.payment_status, o.order_status, o.fulfillment_status, o.exception_reason,
+              bu.business_name AS buyer_business, bu.full_name AS buyer_name,
+              su.business_name AS supplier_name, su.full_name AS supplier_full_name,
+              spf.bank_name, spf.bank_account_title, spf.bank_iban,
+              sp.id AS payable_id, sp.status AS payable_status, sp.available_amount, sp.held_amount, sp.disbursed_amount,
+              sdi.id AS disbursement_id, sdi.disbursement_code, sdi.status AS disbursement_status
+       FROM orders o
+       JOIN users bu ON bu.id = o.buyer_id
+       JOIN users su ON su.id = o.supplier_id
+       LEFT JOIN supplier_profiles spf ON spf.supplier_id = o.supplier_id
+       LEFT JOIN supplier_payables sp ON sp.order_id = o.id
+       LEFT JOIN supplier_disbursement_instructions sdi
+         ON sdi.id = (SELECT MAX(id) FROM supplier_disbursement_instructions WHERE supplier_payable_id = sp.id)
+       WHERE o.pool_id IS NULL AND o.order_status <> 'CANCELLED'
+       ORDER BY o.id DESC
+       LIMIT 50`
+    );
+
+    const directOrders = directRows.map((row) => {
+      const isPaid = row.payment_status === 'PAID';
+      const isConfirmed = ['BUYER_CONFIRMED', 'COMPLETED'].includes(row.fulfillment_status);
+      const hasException = row.fulfillment_status === 'EXCEPTION' || row.order_status === 'DISPUTED';
+
+      let blockingReason = null;
+      if (!isPaid) blockingReason = 'Waiting for buyer to complete payment.';
+      else if (hasException) blockingReason = 'Failed delivery / dispute must be resolved & refunded first.';
+      else if (!isConfirmed) blockingReason = 'Waiting for buyer to confirm delivery.';
+
+      let decryptedIban = row.bank_iban || null;
+      if (decryptedIban) {
+        try {
+          const encryptionService = require('./encryptionService');
+          if (encryptionService.isEncrypted(decryptedIban)) {
+            decryptedIban = encryptionService.decrypt(decryptedIban);
+          }
+        } catch (_) {
+          decryptedIban = null;
+        }
+      }
+
+      return {
+        order_id: row.order_id,
+        order_code: row.order_code,
+        order_source: (String(row.order_code || '').startsWith('MJQ-') || String(row.order_code || '').startsWith('MJC-')) ? 'SOURCING_HUB' : 'FLASH_POOL',
+        buyer_name: row.buyer_business || row.buyer_name || `Buyer #${row.buyer_id}`,
+        supplier_id: row.supplier_id,
+        supplier_name: row.supplier_name || row.supplier_full_name || `Supplier #${row.supplier_id}`,
+        bank_name: row.bank_name || null,
+        bank_account_title: row.bank_account_title || null,
+        bank_iban: decryptedIban,
+        total_amount: Number(row.total_amount || 0),
+        payment_status: row.payment_status,
+        order_status: row.order_status,
+        fulfillment_status: row.fulfillment_status,
+        exception_reason: row.exception_reason || null,
+        payable_id: row.payable_id || null,
+        payable_status: row.payable_status || null,
+        available_amount: Number(row.available_amount || 0),
+        held_amount: Number(row.held_amount || 0),
+        disbursed_amount: Number(row.disbursed_amount || 0),
+        disbursement_id: row.disbursement_id || null,
+        disbursement_code: row.disbursement_code || null,
+        disbursement_status: row.disbursement_status || null,
+        can_release_payout: isPaid && isConfirmed && !hasException,
+        blocking_reason: blockingReason
+      };
+    });
+
+    return { pools, direct_orders: directOrders };
   }
 }
 

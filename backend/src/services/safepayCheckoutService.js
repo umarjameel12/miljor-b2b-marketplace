@@ -25,6 +25,26 @@ const procurementAwardService = require('./procurementAwardService');
 class SafepayCheckoutService {
 
   /**
+   * Resolves remaining Safepay payable amount after crediting any verified
+   * 20% commitment deposit already held in escrow on the parent reservation.
+   */
+  async _resolvePayableBreakdown(order, executor = db) {
+    const grossTotal = Number(order.total_amount || 0);
+    let depositCredit = 0;
+    if (order.reservation_id) {
+      const [resRows] = await executor.query(
+        'SELECT deposit_status, deposit_amount FROM reservations WHERE id = ? LIMIT 1',
+        [order.reservation_id]
+      );
+      if (resRows.length && resRows[0].deposit_status === 'PAID' && Number(resRows[0].deposit_amount) > 0) {
+        depositCredit = Math.min(grossTotal, Number(resRows[0].deposit_amount));
+      }
+    }
+    const remainingPayable = Number((grossTotal - depositCredit).toFixed(2));
+    return { grossTotal, depositCredit, remainingPayable };
+  }
+
+  /**
    * Initiates a Safepay sandbox checkout session for a valid buyer order.
    *
    * @param {Object} params
@@ -126,8 +146,8 @@ class SafepayCheckoutService {
     await require('./flashPoolService').claimCheckout(orderId,actor.id);
     await require('./regularPoolPaymentHoldService').claimCheckout(orderId,actor.id);
 
-    // Financial component check (OBS-79 fail-closed guard)
-    const totalPayable = Number(order.total_amount);
+    // Financial component check (OBS-79 fail-closed guard + Phase 2 20% deposit credit)
+    const { remainingPayable: totalPayable } = await this._resolvePayableBreakdown(order);
     if (!totalPayable || totalPayable <= 0 || isNaN(totalPayable)) {
       const err = new Error('Order does not have a complete, valid payable total');
       err.code = 'INVALID_PAYABLE_TOTAL';
@@ -149,6 +169,28 @@ class SafepayCheckoutService {
         is_replay: true,
         attempt: this._formatAttempt(existing, order)
       };
+    }
+
+    // Reconcile any prior INITIATED attempt with Safepay BEFORE returning or
+    // creating a new session, so an already-captured payment never triggers a duplicate charge.
+    const [priorInitiated] = await db.query(
+      `SELECT * FROM payment_attempts
+       WHERE order_id = ? AND status = 'INITIATED'
+       ORDER BY id DESC LIMIT 1`,
+      [orderId]
+    );
+    if (priorInitiated.length > 0) {
+      try {
+        const recon = await this.reconcilePaymentWithProvider({ orderId, actor, mockClient });
+        if (recon?.already_paid || recon?.payment_status === 'PAID' || recon?.order_status === 'PAID') {
+          const err = new Error('Order has already been paid in full');
+          err.code = 'ORDER_ALREADY_PAID';
+          err.statusCode = 409;
+          throw err;
+        }
+      } catch (reconErr) {
+        if (reconErr.code === 'ORDER_ALREADY_PAID') throw reconErr;
+      }
     }
 
     // Check for currently active attempt to prevent duplicate concurrent sessions
@@ -181,10 +223,10 @@ class SafepayCheckoutService {
       throw holdError;
     }
 
-    // Step 2: Call Safepay API OUTSIDE transaction lock
+    // Step 2: Call Safepay V3 Session Setup OUTSIDE transaction lock
     let trackerToken, rawResponse;
     try {
-      const tracker = await safepayAdapter.createTracker({
+      const tracker = await safepayAdapter.createV3Session({
         amount: totalPayable,
         currency: order.currency || 'PKR',
         orderCode: order.order_code,
@@ -213,7 +255,7 @@ class SafepayCheckoutService {
     const effectiveRedirectUrl = redirectUrl || `${frontendBase}/payment/return?order_id=${order.id}&beacon=${trackerToken}`;
     const effectiveCancelUrl = cancelUrl || `${frontendBase}/payment/cancelled?order_id=${order.id}`;
 
-    const checkoutUrl = safepayAdapter.constructCheckoutUrl({
+    const checkoutUrl = safepayAdapter.constructV3CheckoutUrl({
       trackerToken,
       orderCode: order.order_code,
       tbtToken,
@@ -226,10 +268,10 @@ class SafepayCheckoutService {
 
     const [attemptInsert] = await db.query(
       `INSERT INTO payment_attempts (
-        attempt_code, order_id, buyer_id, provider, environment,
+        attempt_code, order_id, buyer_id, provider, environment, provider_api_version,
         provider_tracker_token, checkout_url, amount, currency,
         status, idempotency_key, created_at
-      ) VALUES (?, ?, ?, 'SAFEPAY', 'sandbox', ?, ?, ?, ?, 'INITIATED', ?, NOW())`,
+      ) VALUES (?, ?, ?, 'SAFEPAY', 'sandbox', 'V3', ?, ?, ?, ?, 'INITIATED', ?, NOW())`,
       [
         attemptCode,
         order.id,
@@ -464,7 +506,8 @@ class SafepayCheckoutService {
 
       // Safepay official contract: tracker amount is in major units (PKR decimal e.g. 192450.00).
       // Speculative 100x subunit normalizations are strictly eliminated (B0.2 Fix 4).
-      const expectedAmountStr = exactDecimal.toCanonicalString(order.total_amount, 2);
+      const { remainingPayable: expectedRemaining } = await this._resolvePayableBreakdown(order, connection);
+      const expectedAmountStr = exactDecimal.toCanonicalString(expectedRemaining, 2);
       const receivedAmountStr = exactDecimal.toCanonicalString(providerAmount, 2);
 
       if (!exactDecimal.exactDecimalEquals(expectedAmountStr, receivedAmountStr, 2)) {
@@ -545,6 +588,7 @@ class SafepayCheckoutService {
       // For B6 supplier orders, atomically mark the shared ORDER_DIRECT
       // listing allocations COMMITTED only after verified provider payment.
       await procurementAwardService.reconcilePaidOrder(connection,order.id);
+      await require('./procurementCollectiveOrderService').reconcilePaidOrder(connection,order.id);
       await require('./regularPoolPaymentHoldService').markPaid(connection,order.id);
 
       // 8. Record Webhook Event as PROCESSED
@@ -705,6 +749,8 @@ class SafepayCheckoutService {
     const regularPoolPaymentHold = await require('./regularPoolPaymentHoldService')
       .readForOrder(order.id,order.buyer_id);
 
+    const { depositCredit, remainingPayable } = await this._resolvePayableBreakdown(order);
+
     return {
       order_id: order.id,
       order_code: order.order_code,
@@ -712,6 +758,8 @@ class SafepayCheckoutService {
       payment_status: order.payment_status,
       order_status: order.order_status,
       total_amount: Number(order.total_amount),
+      deposit_credited_amount: depositCredit,
+      payable_remaining_amount: remainingPayable,
       currency: order.currency,
       lifecycle_phase: lifecyclePhase,
       regular_pool_payment_hold: regularPoolPaymentHold,
@@ -818,8 +866,11 @@ class SafepayCheckoutService {
     const attempt = attempts[0];
     const trackerToken = attempt.provider_tracker_token;
 
-    // Step 2: Fetch authoritative tracker status from Safepay OUTSIDE transaction lock
-    const providerResponse = await safepayAdapter.fetchTracker(trackerToken, { mockClient });
+    // Step 2: Fetch authoritative tracker status from Safepay OUTSIDE transaction lock (version-aware V1/V3)
+    const providerResponse = await safepayAdapter.fetchTracker(trackerToken, {
+      apiVersion: attempt.provider_api_version || 'V1',
+      mockClient
+    });
 
     if (!providerResponse || !providerResponse.data) {
       const err = new Error('Safepay returned empty tracker data');
@@ -862,9 +913,10 @@ class SafepayCheckoutService {
       throw err;
     }
 
-    // Verify exact amount
+    // Verify exact amount (remaining balance after 20% deposit credit if applicable)
     const providerAmount = Number(trackerData.amount || transaction.amount);
-    const expectedAmountStr = exactDecimal.toCanonicalString(order.total_amount, 2);
+    const { remainingPayable: expectedRemaining } = await this._resolvePayableBreakdown(order);
+    const expectedAmountStr = exactDecimal.toCanonicalString(expectedRemaining, 2);
     const receivedAmountStr = exactDecimal.toCanonicalString(providerAmount, 2);
 
     if (!exactDecimal.exactDecimalEquals(expectedAmountStr, receivedAmountStr, 2)) {
@@ -981,6 +1033,7 @@ class SafepayCheckoutService {
       );
 
       await procurementAwardService.reconcilePaidOrder(connection,order.id);
+      await require('./procurementCollectiveOrderService').reconcilePaidOrder(connection,order.id);
 
       // B4 pool outbox: only valid for actual pool-backed orders.
       // B5/B6 poolless orders use verified payment rows and their own lifecycle events.

@@ -6,6 +6,7 @@
 const catalogRepo = require('../repositories/catalogRepository');
 const catalogService = require('../services/catalogService');
 const listingRepo = require('../repositories/supplierListingRepo');
+const db = require('../config/db');
 
 class CatalogController {
   // ---------------------------------------------------------------------------
@@ -356,6 +357,41 @@ class CatalogController {
     }
   }
 
+  // DELETE /api/v1/admin/catalog/categories/:id
+  async adminDeleteCategory(req, res) {
+    try {
+      const id = Number(req.params.id);
+      const existing = await catalogRepo.findCategoryById(id);
+      if (!existing) {
+        return res.status(404).json({
+          success: false,
+          error: { code: 'CATEGORY_NOT_FOUND', message: 'Catalog category not found.' }
+        });
+      }
+      const db = require('../config/db');
+      const [[usage]] = await db.query(
+        'SELECT COUNT(*) AS family_count FROM product_families WHERE category_id = ?',
+        [id]
+      );
+      if (Number(usage.family_count) > 0) {
+        return res.status(409).json({
+          success: false,
+          error: {
+            code: 'CATEGORY_IN_USE',
+            message: 'Cannot delete a category that has product families. Archive it instead.'
+          }
+        });
+      }
+      await db.query('DELETE FROM product_categories WHERE id = ?', [id]);
+      return res.status(200).json({
+        success: true,
+        message: 'Catalog category deleted.'
+      });
+    } catch (err) {
+      return this._handleError(res, err, 'adminDeleteCategory');
+    }
+  }
+
   // GET /api/v1/admin/catalog/families
   async adminGetFamilies(req, res) {
     try {
@@ -439,6 +475,50 @@ class CatalogController {
       });
     } catch (err) {
       return this._handleError(res, err, 'adminUpdateFamily');
+    }
+  }
+
+  // DELETE /api/v1/admin/catalog/families/:id
+  async adminDeleteFamily(req, res) {
+    try {
+      const id = Number(req.params.id);
+      const existing = await catalogRepo.findFamilyById(id);
+      if (!existing) {
+        return res.status(404).json({
+          success: false,
+          error: { code: 'FAMILY_NOT_FOUND', message: 'Product family not found.' }
+        });
+      }
+      const db = require('../config/db');
+      const [[usage]] = await db.query(
+        `SELECT
+          (SELECT COUNT(*) FROM supplier_products WHERE family_id = ?) AS product_count,
+          (SELECT COUNT(*) FROM supplier_skus WHERE family_id = ?) AS sku_count,
+          (SELECT COUNT(*) FROM product_specifications WHERE family_id = ?) AS spec_count,
+          (SELECT COUNT(*) FROM procurement_request_items WHERE family_id = ?) AS rfq_count`,
+        [id, id, id, id]
+      );
+      if (
+        Number(usage.product_count) > 0 ||
+        Number(usage.sku_count) > 0 ||
+        Number(usage.spec_count) > 0 ||
+        Number(usage.rfq_count) > 0
+      ) {
+        return res.status(409).json({
+          success: false,
+          error: {
+            code: 'FAMILY_IN_USE',
+            message: 'Cannot delete a family referenced by products, SKUs, or requests. Archive it instead.'
+          }
+        });
+      }
+      await db.query('DELETE FROM product_families WHERE id = ?', [id]);
+      return res.status(200).json({
+        success: true,
+        message: 'Product family deleted.'
+      });
+    } catch (err) {
+      return this._handleError(res, err, 'adminDeleteFamily');
     }
   }
 
@@ -682,6 +762,21 @@ class CatalogController {
     }
   }
 
+  // POST /api/v1/catalog/supplier-products/:id/restore
+  async restoreSupplierProduct(req, res) {
+    try {
+      const id = Number(req.params.id);
+      const product = await catalogService.restoreSupplierProduct(req.user.id, id);
+      return res.status(200).json({
+        success: true,
+        message: 'Supplier product restored to published status.',
+        data: { product }
+      });
+    } catch (err) {
+      return this._handleError(res, err, 'restoreSupplierProduct');
+    }
+  }
+
   // POST /api/v1/catalog/supplier-skus
   async createSupplierSku(req, res) {
     try {
@@ -790,6 +885,122 @@ class CatalogController {
       });
     } catch (err) {
       return this._handleError(res, err, 'archiveSupplierSku');
+    }
+  }
+
+  // POST /api/v1/catalog/supplier-skus/:id/restore
+  async restoreSupplierSku(req, res) {
+    try {
+      const id = Number(req.params.id);
+      const sku = await catalogService.restoreSupplierSku(req.user.id, id);
+      return res.status(200).json({
+        success: true,
+        message: 'Supplier physical SKU restored to published status.',
+        data: { sku }
+      });
+    } catch (err) {
+      return this._handleError(res, err, 'restoreSupplierSku');
+    }
+  }
+
+  // DELETE /api/v1/catalog/requests/:id
+  async deleteCatalogRequest(req, res) {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, error: { code: 'INVALID_ID', message: 'Invalid catalog request id.' } });
+      }
+      const [rows] = await db.query('SELECT id, supplier_id, status FROM catalog_requests WHERE id = ? LIMIT 1', [id]);
+      const requestRow = rows[0];
+      if (!requestRow) {
+        return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Catalog request not found.' } });
+      }
+      if (Number(requestRow.supplier_id) !== Number(req.user.id)) {
+        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not own this catalog request.' } });
+      }
+      if (!['DRAFT', 'REJECTED'].includes(requestRow.status)) {
+        return res.status(409).json({
+          success: false,
+          error: { code: 'REQUEST_NOT_DELETABLE', message: 'Only draft or rejected catalog requests can be deleted.' }
+        });
+      }
+      await db.query('DELETE FROM catalog_requests WHERE id = ?', [id]);
+      return res.status(200).json({ success: true, message: 'Catalog request deleted.', data: { id } });
+    } catch (err) {
+      return this._handleError(res, err, 'deleteCatalogRequest');
+    }
+  }
+
+  // DELETE /api/v1/catalog/supplier-products/:id
+  async deleteSupplierProduct(req, res) {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, error: { code: 'INVALID_ID', message: 'Invalid supplier product id.' } });
+      }
+      const [rows] = await db.query('SELECT id, supplier_id, status FROM supplier_products WHERE id = ? LIMIT 1', [id]);
+      const product = rows[0];
+      if (!product) {
+        return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Supplier product not found.' } });
+      }
+      if (Number(product.supplier_id) !== Number(req.user.id)) {
+        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not own this supplier product.' } });
+      }
+      if (!['DRAFT', 'ARCHIVED'].includes(product.status)) {
+        return res.status(409).json({
+          success: false,
+          error: { code: 'PRODUCT_NOT_DELETABLE', message: 'Published active products cannot be deleted. Archive it first.' }
+        });
+      }
+      const [[skuCount]] = await db.query('SELECT COUNT(*) AS cnt FROM supplier_skus WHERE supplier_product_id = ?', [id]);
+      if (Number(skuCount?.cnt || 0) > 0) {
+        return res.status(409).json({
+          success: false,
+          error: { code: 'PRODUCT_HAS_SKUS', message: 'Delete or archive its pack sizes first before deleting this product.' }
+        });
+      }
+      await db.query('DELETE FROM supplier_products WHERE id = ?', [id]);
+      return res.status(200).json({ success: true, message: 'Draft product deleted.', data: { id } });
+    } catch (err) {
+      return this._handleError(res, err, 'deleteSupplierProduct');
+    }
+  }
+
+  // DELETE /api/v1/catalog/supplier-skus/:id
+  async deleteSupplierSku(req, res) {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(400).json({ success: false, error: { code: 'INVALID_ID', message: 'Invalid pack size id.' } });
+      }
+      const [rows] = await db.query('SELECT id, supplier_id, status FROM supplier_skus WHERE id = ? LIMIT 1', [id]);
+      const sku = rows[0];
+      if (!sku) {
+        return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Supplier pack size not found.' } });
+      }
+      if (Number(sku.supplier_id) !== Number(req.user.id)) {
+        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not own this pack size.' } });
+      }
+      if (!['DRAFT', 'ARCHIVED'].includes(sku.status)) {
+        return res.status(409).json({
+          success: false,
+          error: { code: 'SKU_NOT_DELETABLE', message: 'Published active pack sizes cannot be deleted. Archive it first.' }
+        });
+      }
+      const [[listingRef]] = await db.query('SELECT COUNT(*) AS cnt FROM supplier_listings WHERE supplier_sku_id = ?', [id]);
+      const [[specRef]] = await db.query('SELECT COUNT(*) AS cnt FROM product_specifications WHERE supplier_sku_id = ?', [id]);
+      const [[poolRef]] = await db.query('SELECT COUNT(*) AS cnt FROM pools WHERE supplier_sku_id = ?', [id]);
+      const [[flashRef]] = await db.query('SELECT COUNT(*) AS cnt FROM flash_pools WHERE supplier_sku_id = ?', [id]);
+      if (Number(listingRef?.cnt || 0) > 0 || Number(specRef?.cnt || 0) > 0 || Number(poolRef?.cnt || 0) > 0 || Number(flashRef?.cnt || 0) > 0) {
+        return res.status(409).json({
+          success: false,
+          error: { code: 'SKU_IN_USE', message: 'Published pack sizes cannot be deleted. Archive instead.' }
+        });
+      }
+      await db.query('DELETE FROM supplier_skus WHERE id = ?', [id]);
+      return res.status(200).json({ success: true, message: 'Draft pack size deleted.', data: { id } });
+    } catch (err) {
+      return this._handleError(res, err, 'deleteSupplierSku');
     }
   }
 }

@@ -242,8 +242,25 @@ class ProcurementRecurringService {
       }
       if(contract.status!=='ACTIVE'||cycle.status!=='SCHEDULED')
         throw fail('CYCLE_NOT_PREPARABLE','Paused, skipped, processed or cancelled cycle.',409);
-      if(Number(cycle.contract_version)!==Number(contract.version_number))
-        throw fail('CYCLE_CONTRACT_CHANGED','Schedule version changed; buyer reapproval is required.',409);
+      if(Number(cycle.contract_version)!==Number(contract.version_number)){
+        let snap=null;
+        try{snap=typeof cycle.contract_snapshot==='string'?JSON.parse(cycle.contract_snapshot):cycle.contract_snapshot;}catch{snap=null;}
+        const fmtDate=v=>v instanceof Date?v.toISOString().slice(0,10):String(v).slice(0,10);
+        const sameTerms=snap&&
+          Number(snap.template_request_id)===Number(contract.template_request_id)&&
+          snap.cadence===contract.cadence&&
+          (snap.weekday_number??null)===(contract.weekday_number??null)&&
+          (snap.month_day??null)===(contract.month_day??null)&&
+          (snap.month_end_policy??null)===(contract.month_end_policy??null)&&
+          String(snap.local_run_time||'').slice(0,5)===String(contract.local_run_time||'').slice(0,5)&&
+          snap.timezone_name===contract.timezone_name&&
+          String(snap.starts_on||'')===fmtDate(contract.starts_on)&&
+          (snap.ends_on?String(snap.ends_on):null)===(contract.ends_on?fmtDate(contract.ends_on):null)&&
+          snap.pricing_policy===contract.pricing_policy&&
+          snap.payment_policy===contract.payment_policy;
+        if(!sameTerms)
+          throw fail('CYCLE_CONTRACT_CHANGED','Schedule version changed; buyer reapproval is required.',409);
+      }
       const [[clock]]=await conn.query('SELECT (? <= UTC_TIMESTAMP()) AS due',[cycle.due_at_utc]);
       if(Number(clock?.due)!==1)throw fail('CYCLE_NOT_DUE','Cycle is not yet due.',409);
       const [templates]=await conn.query(

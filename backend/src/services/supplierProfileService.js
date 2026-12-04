@@ -55,6 +55,10 @@ class SupplierProfileService {
     }
 
     const onboarding = this.evaluateOnboardingCompletion(profile);
+    const pendingChangeRequest = await supplierProfileRepo.getPendingChangeRequest(supplierId);
+    const latestRejectedChangeRequest = pendingChangeRequest
+      ? null
+      : await supplierProfileRepo.getLatestRejectedChangeRequest(supplierId);
 
     return {
       supplier_id: profile.supplier_id,
@@ -88,7 +92,9 @@ class SupplierProfileService {
       verified_at: profile.verified_at || null,
       created_at: profile.created_at,
       updated_at: profile.updated_at,
-      onboarding
+      onboarding,
+      pending_change_request: pendingChangeRequest,
+      latest_rejected_change_request: latestRejectedChangeRequest
     };
   }
 
@@ -137,36 +143,79 @@ class SupplierProfileService {
 
       const currentProfile = await supplierProfileRepo.findBySupplierId(supplierId, connection);
 
-      // Material fields that trigger re-review if changed on a verified supplier
-      const materialFieldKeys = ['business_name', 'tax_ntn', 'food_license_no', 'bank_iban', 'bank_account_title'];
-      const changedMaterialFields = [];
+      // For already-VERIFIED suppliers, any profile edit is queued as a pending change request
+      // requiring Admin approval. Live verified profile remains intact until approved; if rejected,
+      // the previously verified info stays unchanged.
+      if (currentProfile.verification_status === 'VERIFIED') {
+        const editableKeys = [
+          'business_name',
+          'business_type',
+          'business_description',
+          'contact_person_name',
+          'contact_person_phone',
+          'warehouse_address',
+          'lahore_service_area',
+          'tax_ntn',
+          'food_license_no',
+          'food_license_type',
+          'bank_name',
+          'bank_account_title',
+          'bank_iban'
+        ];
 
-      for (const key of materialFieldKeys) {
-        if (
-          validation.sanitized[key] !== undefined &&
-          validation.sanitized[key] !== currentProfile[key] &&
-          currentProfile[key] !== null
-        ) {
-          changedMaterialFields.push(key);
+        const requestedChanges = {};
+        const previousSnapshot = {};
+
+        for (const key of editableKeys) {
+          if (validation.sanitized[key] === undefined) continue;
+          const nextVal = validation.sanitized[key];
+          const prevVal = currentProfile[key] ?? '';
+          const normNext = nextVal === null ? '' : String(nextVal);
+          const normPrev = prevVal === null ? '' : String(prevVal);
+          if (normNext !== normPrev) {
+            requestedChanges[key] = nextVal;
+            previousSnapshot[key] = currentProfile[key] ?? null;
+          }
         }
+
+        if (Object.keys(requestedChanges).length === 0) {
+          await connection.commit();
+          const profile = await this.getProfile(supplierId);
+          return {
+            profile,
+            reReviewTriggered: false,
+            pendingApproval: false,
+            noChanges: true
+          };
+        }
+
+        const changeRequest = await supplierProfileRepo.createProfileChangeRequest(
+          supplierId,
+          requestedChanges,
+          previousSnapshot,
+          connection
+        );
+
+        await connection.commit();
+        const profile = await this.getProfile(supplierId);
+        return {
+          profile,
+          changeRequest,
+          reReviewTriggered: true,
+          pendingApproval: true
+        };
       }
 
-      // Update details
-      const updated = await supplierProfileRepo.updateProfileDetails(supplierId, validation.sanitized, connection);
-
-      // Trigger re-review if verified supplier changed material business identity or payout details
-      let reReviewTriggered = false;
-      if (currentProfile.verification_status === 'VERIFIED' && changedMaterialFields.length > 0) {
-        await supplierProfileRepo.triggerReReview(supplierId, changedMaterialFields, connection);
-        reReviewTriggered = true;
-      }
+      // Non-verified suppliers (draft/onboarding/rejected): update directly
+      await supplierProfileRepo.updateProfileDetails(supplierId, validation.sanitized, connection);
 
       await connection.commit();
 
       const profile = await this.getProfile(supplierId);
       return {
         profile,
-        reReviewTriggered
+        reReviewTriggered: false,
+        pendingApproval: false
       };
 
     } catch (error) {

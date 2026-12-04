@@ -83,8 +83,11 @@ function buildAwardPreview({requestItems,quoteVersions,selections,now=new Date()
       throw failure('QUOTE_VERSION_CHANGED','Supplier quote changed; refresh before accepting.');
     const line=quote.lines.get(itemId);
     if(!line)throw failure('QUOTE_NOT_COVERING_ITEM','Selected supplier did not quote this item.');
-    if(!exact.exactDecimalEquals(item.normalized_qty,line.quantity,4) ||
-       item.normalized_unit!==String(line.snapshot?.purchasing_unit||'').toLowerCase())
+    const skuUnit=String(line.snapshot?.purchasing_unit||'').toLowerCase();
+    const packUnit=String(line.snapshot?.pack_unit||'').toLowerCase();
+    const unitCompatible=item.normalized_unit===skuUnit ||
+      (packUnit===item.normalized_unit && Number(line.snapshot?.pack_size)>0);
+    if(!exact.exactDecimalEquals(item.normalized_qty,line.quantity,4) || !unitCompatible)
       throw failure('AWARD_PHYSICAL_MISMATCH','Quantity or purchasing unit differs from buyer request.');
     let snapshot;
     try{snapshot=validSnapshot(line.snapshot)?line.snapshot:null;}catch{snapshot=null;}

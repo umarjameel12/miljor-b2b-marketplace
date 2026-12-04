@@ -294,17 +294,18 @@ class ProcurementRequestService {
     }catch(e){await conn.rollback();throw e;}finally{conn.release();}
   }
 
-  async listMine(buyerId) {
+  async listMine(buyerId, { archived = false } = {}) {
     const id=positiveId(buyerId);
     await this.database.query(
       "UPDATE procurement_requests SET status='EXPIRED', version_number=version_number+1 WHERE buyer_id=? AND status='OPEN' AND quote_deadline IS NOT NULL AND quote_deadline <= UTC_TIMESTAMP()",
       [id]
     );
     const [rows]=await this.database.query(
-      `SELECT id,request_code,status,open_to_suppliers,ownership,frequency,delivery_area,
+      `SELECT id,request_code,status,is_archived,archived_at,restored_at,open_to_suppliers,ownership,frequency,delivery_area,
        target_price_pkr,required_delivery_date,quote_deadline,
        version_number,created_at,published_at,closed_at,fulfilled_at
-       FROM procurement_requests WHERE buyer_id=? AND status <> 'CANCELLED' ORDER BY created_at DESC,id DESC LIMIT 100`,[id]
+       FROM procurement_requests WHERE buyer_id=? AND status <> 'CANCELLED' AND is_archived=? ORDER BY created_at DESC,id DESC LIMIT 100`,
+      [id, archived ? 1 : 0]
     );
     return rows;
   }
@@ -372,6 +373,89 @@ class ProcurementRequestService {
       );
       await conn.commit();
       return { deleted: true, id };
+    } catch (e) {
+      await conn.rollback();
+      throw e;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async archiveMine(buyerId, requestId) {
+    const buyer = positiveId(buyerId);
+    const id = positiveId(requestId);
+    const conn = await this.database.getConnection();
+    try {
+      await conn.beginTransaction();
+      await this._buyer(conn, buyer);
+      const current = await this._load(id, buyer, conn, true);
+      if (['AWARDED', 'AWARD_PENDING', 'FULFILLED', 'CANCELLED'].includes(current.status)) {
+        throw issue('REQUEST_IMMUTABLE', `Requests in status ${current.status} cannot be archived.`, 409);
+      }
+      if (Number(current.is_archived) === 1) {
+        await conn.commit();
+        return { request: current };
+      }
+      await conn.query(
+        `UPDATE procurement_requests
+         SET is_archived = 1, archived_at = UTC_TIMESTAMP(), archived_by = ?, version_number = version_number + 1
+         WHERE id = ? AND buyer_id = ?`,
+        [buyer, id, buyer]
+      );
+      await conn.query(
+        `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, previous_value, new_value)
+         VALUES (?, 'BUYER', 'PROCUREMENT_REQUEST_ARCHIVED', 'procurement_requests', ?, ?, ?)`,
+        [buyer, id, JSON.stringify({ is_archived: 0, status: current.status }), JSON.stringify({ is_archived: 1, status: current.status })]
+      );
+      const updated = await this._load(id, buyer, conn);
+      await conn.commit();
+      return { request: updated };
+    } catch (e) {
+      await conn.rollback();
+      throw e;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async restoreMine(buyerId, requestId) {
+    const buyer = positiveId(buyerId);
+    const id = positiveId(requestId);
+    const conn = await this.database.getConnection();
+    try {
+      await conn.beginTransaction();
+      await this._buyer(conn, buyer);
+      const current = await this._load(id, buyer, conn, true);
+      if (current.status === 'EXPIRED') {
+        throw issue('EXPIRED_REQUEST_CANNOT_REOPEN', 'Expired procurement requests cannot be reopened automatically. Create a new request instead.', 409);
+      }
+      if (['AWARDED', 'AWARD_PENDING', 'FULFILLED', 'CANCELLED'].includes(current.status)) {
+        throw issue('REQUEST_IMMUTABLE', `Requests in status ${current.status} cannot be restored.`, 409);
+      }
+      if (current.quote_deadline && current.status === 'OPEN') {
+        const [[clock]] = await conn.query('SELECT (quote_deadline <= UTC_TIMESTAMP()) AS past FROM procurement_requests WHERE id=?', [id]);
+        if (Number(clock?.past) === 1) {
+          throw issue('EXPIRED_REQUEST_CANNOT_REOPEN', 'This request deadline has passed and cannot be reopened.', 409);
+        }
+      }
+      if (Number(current.is_archived) === 0) {
+        await conn.commit();
+        return { request: current };
+      }
+      await conn.query(
+        `UPDATE procurement_requests
+         SET is_archived = 0, archived_at = NULL, restored_at = UTC_TIMESTAMP(), version_number = version_number + 1
+         WHERE id = ? AND buyer_id = ?`,
+        [id, buyer]
+      );
+      await conn.query(
+        `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, previous_value, new_value)
+         VALUES (?, 'BUYER', 'PROCUREMENT_REQUEST_RESTORED', 'procurement_requests', ?, ?, ?)`,
+        [buyer, id, JSON.stringify({ is_archived: 1, status: current.status }), JSON.stringify({ is_archived: 0, status: current.status })]
+      );
+      const updated = await this._load(id, buyer, conn);
+      await conn.commit();
+      return { request: updated };
     } catch (e) {
       await conn.rollback();
       throw e;

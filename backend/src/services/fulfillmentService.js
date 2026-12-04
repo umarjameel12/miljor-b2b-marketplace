@@ -1030,6 +1030,15 @@ class FulfillmentService {
       );
       }
 
+      if (order.supplier_commission_percent !== null && order.supplier_commission_percent !== undefined) {
+        await require('./financialSettlementService').accrueSupplierPayable({
+          orderId: order.id,
+          actor: { id: actor.id, role: 'SYSTEM' },
+          idempotencyKey: `accrue-confirm-${order.id}-${trimmedKey}`,
+          clientConnection: connection,
+        });
+      }
+
       await connection.commit();
 
       return {

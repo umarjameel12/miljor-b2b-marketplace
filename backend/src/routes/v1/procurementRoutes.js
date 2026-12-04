@@ -29,6 +29,8 @@ router.get('/procurement/requests/:id', protect, authorizeStrict('BUYER'), (req,
 router.patch('/procurement/requests/:id', protect, authorizeStrict('BUYER'), (req,res)=>controller.updateSmartRequest(req,res));
 router.delete('/procurement/requests/:id', protect, authorizeStrict('BUYER'), (req,res)=>controller.deleteSmartRequest(req,res));
 router.post('/procurement/requests/:id/close', protect, authorizeStrict('BUYER'), (req,res)=>controller.closeSmartRequest(req,res));
+router.post('/procurement/requests/:id/archive', protect, authorizeStrict('BUYER'), (req,res)=>controller.archiveSmartRequest(req,res));
+router.post('/procurement/requests/:id/restore', protect, authorizeStrict('BUYER'), (req,res)=>controller.restoreSmartRequest(req,res));
 router.post('/procurement/requests/:id/publish', protect, authorizeStrict('BUYER'), (req,res)=>controller.publishSmartRequest(req,res));
 
 // B6-D supplier matching; buyer-only discovery and invitations.
@@ -37,6 +39,7 @@ router.get('/procurement/requests/:id/matches',protect,authorizeStrict('BUYER'),
 router.get('/procurement/requests/:id/invitations',protect,authorizeStrict('BUYER'),(req,res)=>controller.listSmartInvitations(req,res));
 router.post('/procurement/requests/:id/invitations',protect,authorizeStrict('BUYER'),(req,res)=>controller.inviteSmartSupplier(req,res));
 router.get('/procurement/supplier/invitations',protect,authorizeStrict('SUPPLIER'),(req,res)=>controller.smartSupplierInbox(req,res));
+router.get('/procurement/supplier/requests/:requestId/delivery-choices',protect,authorizeStrict('SUPPLIER'),(req,res)=>controller.getSupplierDeliveryChoices(req,res));
 router.get('/procurement/supplier/open-requests',protect,authorizeStrict('SUPPLIER'),(req,res)=>controller.listOpenRequestsForSupplier(req,res));
 router.post('/procurement/supplier/invitations/:invitationId/respond',protect,authorizeStrict('SUPPLIER'),(req,res)=>controller.respondSmartInvitation(req,res));
 
@@ -78,6 +81,30 @@ router.post('/procurement/collectives/:groupId/qualify',protect,authorizeStrict(
 router.get('/procurement/collectives/:groupId/bids/:bidId/approval-preview',protect,authorizeStrict('BUYER'),(req,res)=>controller.previewCollectiveApproval(req,res));
 router.post('/procurement/collectives/:groupId/bids/:bidId/consent',protect,authorizeStrict('BUYER'),(req,res)=>controller.consentCollectiveApproval(req,res));
 
+// Phase 4B: Collective participant leave, bid reject/counteroffer/withdraw,
+// qualified group -> individual buyer orders, expiry/MOQ, and Migration 047 grouped delivery.
+router.post('/procurement/collectives/:groupId/leave',protect,authorizeStrict('BUYER'),(req,res)=>controller.leaveCollectiveGroup(req,res));
+router.get('/procurement/collectives/:groupId/ownership-transfer',protect,authorizeStrict('BUYER'),(req,res)=>controller.getCollectiveOwnershipTransfer(req,res));
+router.post('/procurement/collectives/:groupId/ownership-transfer/accept',protect,authorizeStrict('BUYER'),(req,res)=>controller.acceptCollectiveOwnershipTransfer(req,res));
+router.post('/procurement/collectives/:groupId/ownership-transfer/decline',protect,authorizeStrict('BUYER'),(req,res)=>controller.declineCollectiveOwnershipTransfer(req,res));
+router.post('/procurement/collectives/:groupId/bids/:bidId/reject',protect,authorizeStrict('BUYER'),(req,res)=>controller.rejectCollectiveBid(req,res));
+router.post('/procurement/collectives/:groupId/bids/:bidId/counteroffer',protect,authorizeStrict('BUYER'),(req,res)=>controller.counterofferCollectiveBid(req,res));
+router.get('/procurement/collectives/:groupId/bids/:bidId/responses',protect,authorizeStrict('BUYER','SUPPLIER'),(req,res)=>controller.listCollectiveBidResponses(req,res));
+router.post('/procurement/supplier/collectives/:groupId/bids/:bidId/withdraw',protect,authorizeStrict('SUPPLIER'),(req,res)=>controller.withdrawCollectiveBid(req,res));
+router.post('/procurement/collectives/:groupId/commitment',protect,authorizeStrict('BUYER'),(req,res)=>controller.commitCollectiveOrders(req,res));
+router.get('/procurement/collectives/:groupId/orders',protect,authorizeStrict('BUYER','SUPPLIER','ADMIN','SUPER_ADMIN','OPERATIONS_ADMIN'),(req,res)=>controller.listCollectiveOrders(req,res));
+router.post('/procurement/collectives/orders/:collectiveOrderId/moq-decision',protect,authorizeStrict('BUYER'),(req,res)=>controller.resolveCollectiveMoqReview(req,res));
+router.post('/procurement/collectives/:groupId/expire-unpaid',protect,authorizeStrict('BUYER','SUPPLIER','ADMIN','SUPER_ADMIN','OPERATIONS_ADMIN'),(req,res)=>controller.expireUnpaidCollectiveOrders(req,res));
+
+// Migration 047 Grouped Delivery Runs & Stops
+router.get('/procurement/supplier/delivery-runs/eligible-orders',protect,authorizeStrict('SUPPLIER'),(req,res)=>controller.listEligibleDeliveryOrders(req,res));
+router.post('/procurement/supplier/delivery-runs',protect,authorizeStrict('SUPPLIER'),(req,res)=>controller.createDeliveryRun(req,res));
+router.get('/procurement/supplier/delivery-runs',protect,authorizeStrict('SUPPLIER'),(req,res)=>controller.listSupplierDeliveryRuns(req,res));
+router.get('/procurement/admin/delivery-runs',protect,authorizeStrict('ADMIN','SUPER_ADMIN','OPERATIONS_ADMIN'),(req,res)=>controller.listAdminDeliveryRuns(req,res));
+router.patch('/procurement/delivery-runs/:runId/status',protect,authorizeStrict('SUPPLIER','ADMIN','SUPER_ADMIN','OPERATIONS_ADMIN'),(req,res)=>controller.updateDeliveryRunStatus(req,res));
+router.patch('/procurement/delivery-runs/:runId/stops/:stopId/status',protect,authorizeStrict('SUPPLIER','BUYER','ADMIN','SUPER_ADMIN','OPERATIONS_ADMIN'),(req,res)=>controller.updateDeliveryStopStatus(req,res));
+router.get('/procurement/orders/:orderId/delivery-stop',protect,authorizeStrict('BUYER'),(req,res)=>controller.getBuyerOrderDeliveryStop(req,res));
+
 // B6-L/M — buyer-owned recurring template and cycle controls.
 // No automatic checkout/payment or buyer impersonation.
 router.post('/procurement/requests/:id/recurring',protect,authorizeStrict('BUYER'),(req,res)=>controller.createSmartRecurring(req,res));
@@ -97,6 +124,7 @@ router.post('/procurement/recurring/:contractId/cycles/:cycleId/prepare',protect
 // B6-G/H — Fee-inclusive preview and server-gated real order acceptance.
 router.post('/procurement/requests/:id/checkout-preview',protect,authorizeStrict('BUYER'),(req,res)=>controller.previewSmartPayable(req,res));
 router.post('/procurement/requests/:id/award',protect,authorizeStrict('BUYER'),(req,res)=>controller.acceptSmartAward(req,res));
+router.get('/procurement/requests/:id/award',protect,authorizeStrict('BUYER'),(req,res)=>controller.getSmartAwardByRequest(req,res));
 router.get('/procurement/awards/:awardId',protect,authorizeStrict('BUYER'),(req,res)=>controller.getSmartAward(req,res));
 
 // Demand Pool Requests ("Request a Pool")

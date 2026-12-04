@@ -15,6 +15,8 @@ const procurementRecurringService = require('../services/procurementRecurringSer
 const procurementAwardService = require('../services/procurementAwardService');
 const procurementCollectiveBidService = require('../services/procurementCollectiveBidService');
 const procurementCollectiveApprovalService = require('../services/procurementCollectiveApprovalService');
+const procurementCollectiveOrderService = require('../services/procurementCollectiveOrderService');
+const procurementDeliveryRunService = require('../services/procurementDeliveryRunService');
 const notificationService = require('../services/notificationService');
 const db = require('../config/db');
 
@@ -32,7 +34,8 @@ class ProcurementController {
 
   async listSmartRequests(req, res) {
     try {
-      const requests = await procurementRequestService.listMine(req.user.id);
+      const archived = String(req.query?.archived || '').toLowerCase() === 'true';
+      const requests = await procurementRequestService.listMine(req.user.id, { archived });
       res.json({ success: true, data: { requests } });
     } catch (err) { this._smartError(res, err); }
   }
@@ -76,6 +79,20 @@ class ProcurementController {
   async closeSmartRequest(req, res) {
     try {
       const result = await procurementRequestService.closeMine(req.user.id, req.params.id);
+      res.json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async archiveSmartRequest(req, res) {
+    try {
+      const result = await procurementRequestService.archiveMine(req.user.id, req.params.id);
+      res.json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async restoreSmartRequest(req, res) {
+    try {
+      const result = await procurementRequestService.restoreMine(req.user.id, req.params.id);
       res.json({ success: true, data: result });
     } catch (err) { this._smartError(res, err); }
   }
@@ -251,12 +268,18 @@ class ProcurementController {
         id: row.id,
         request_id: row.request_id,
         quote_id: row.quote_id,
-        request_item_id: row.requested_version,
+        request_item_id: row.request_item_id ?? null,
+        requested_version: row.requested_version,
+        responded_version: row.responded_version ?? null,
+        quoted_unit_price: row.quoted_unit_price ?? null,
         buyer_proposed_unit_price: row.buyer_target_total ?? null,
+        supplier_decision: row.supplier_decision ?? null,
+        supplier_proposed_unit_price: row.supplier_proposed_unit_price ?? null,
         buyer_message: row.buyer_message,
-        decision: row.status,
+        decision: row.supplier_decision || row.status,
         status: row.status,
         created_at: row.created_at,
+        responded_at: row.responded_at ?? null,
       }));
       res.json({ success: true, data: { counteroffers } });
     } catch (err) { this._smartError(res, err); }
@@ -275,6 +298,7 @@ class ProcurementController {
         req.params.quoteId,
         {
           version_number: req.body?.version_number,
+          request_item_id: lines[0]?.request_item_id ?? null,
           message: summaryMessage,
           target_total: firstPrice,
         },
@@ -418,6 +442,12 @@ class ProcurementController {
   async getSmartAward(req,res){
     try{
       const award=await procurementAwardService.getMine(req.user.id,req.params.awardId);
+      res.json({success:true,data:{award}});
+    }catch(err){this._smartError(res,err);}
+  }
+  async getSmartAwardByRequest(req,res){
+    try{
+      const award=await procurementAwardService.getByRequest(req.user.id,req.params.id);
       res.json({success:true,data:{award}});
     }catch(err){this._smartError(res,err);}
   }
@@ -652,6 +682,243 @@ class ProcurementController {
     } catch (err) {
       res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: err.message } });
     }
+  }
+
+  // GET /api/v1/procurement/supplier/requests/:requestId/delivery-choices
+  async getSupplierDeliveryChoices(req, res) {
+    try {
+      const supplierId = Number(req.user.id);
+      const requestId = Number(req.params.requestId);
+      if (!Number.isSafeInteger(requestId) || requestId <= 0) {
+        return res.status(400).json({ success: false, error: { code: 'INVALID_ID', message: 'Valid requestId is required.' } });
+      }
+
+      const [reqs] = await db.query(
+        'SELECT id, buyer_id, open_to_suppliers, status FROM procurement_requests WHERE id = ? LIMIT 1',
+        [requestId]
+      );
+      const requestRow = reqs[0];
+      if (!requestRow) {
+        return res.status(404).json({ success: false, error: { code: 'REQUEST_NOT_FOUND', message: 'Procurement request not found.' } });
+      }
+
+      const [invites] = await db.query(
+        'SELECT id FROM procurement_supplier_invitations WHERE request_id = ? AND supplier_id = ? LIMIT 1',
+        [requestId, supplierId]
+      );
+      if (!invites.length && Number(requestRow.open_to_suppliers) !== 1) {
+        return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You are not invited to this procurement request.' } });
+      }
+
+      const [addrRows] = await db.query(
+        'SELECT cluster_id FROM buyer_delivery_addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC LIMIT 1',
+        [requestRow.buyer_id]
+      );
+      const [supUserRows] = await db.query('SELECT base_cluster_id FROM users WHERE id = ? LIMIT 1', [supplierId]);
+      const clusterId = addrRows[0]?.cluster_id || supUserRows[0]?.base_cluster_id || null;
+
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      const choices = [];
+
+      if (clusterId) {
+        const [rates] = await db.query(
+          `SELECT mode, fee_pkr
+           FROM supplier_delivery_cluster_rates
+           WHERE supplier_id = ? AND cluster_id = ? AND is_eligible = 1
+           ORDER BY mode ASC`,
+          [supplierId, clusterId]
+        );
+        for (const r of rates) {
+          choices.push({
+            quote_code: `DLV-${requestId}-${supplierId}-${r.mode}`,
+            mode: r.mode,
+            fee: Number(r.fee_pkr || 0).toFixed(2),
+            expires_at: expiresAt
+          });
+        }
+      }
+
+      const [pickupRows] = await db.query(
+        'SELECT id FROM supplier_pickup_points WHERE supplier_id = ? AND is_active = 1 LIMIT 1',
+        [supplierId]
+      );
+      if (pickupRows.length > 0 && !choices.some((c) => c.mode === 'PICKUP')) {
+        choices.push({
+          quote_code: `DLV-${requestId}-${supplierId}-PICKUP`,
+          mode: 'PICKUP',
+          fee: '0.00',
+          expires_at: expiresAt
+        });
+      }
+
+      return res.status(200).json({ success: true, data: { choices } });
+    } catch (err) {
+      return this._smartError(res, err);
+    }
+  }
+
+  // Phase 4B: Collective participant leave, bid actions, order conversion & delivery runs
+  async leaveCollectiveGroup(req, res) {
+    try {
+      const result = await procurementCollectiveService.leave(req.user.id, req.params.groupId);
+      res.status(200).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async rejectCollectiveBid(req, res) {
+    try {
+      const result = await procurementCollectiveBidService.rejectBid(
+        req.user.id, req.params.groupId, req.params.bidId, req.body || {}, req.headers['x-idempotency-key']
+      );
+      res.status(result.is_replay ? 200 : 201).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async counterofferCollectiveBid(req, res) {
+    try {
+      const result = await procurementCollectiveBidService.counterofferBid(
+        req.user.id, req.params.groupId, req.params.bidId, req.body || {}, req.headers['x-idempotency-key']
+      );
+      res.status(result.is_replay ? 200 : 201).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async listCollectiveBidResponses(req, res) {
+    try {
+      const responses = await procurementCollectiveBidService.listBidResponses(
+        req.user.id, req.user.role, req.params.groupId, req.params.bidId
+      );
+      res.status(200).json({ success: true, data: { responses } });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async withdrawCollectiveBid(req, res) {
+    try {
+      const result = await procurementCollectiveBidService.withdraw(
+        req.user.id, req.params.groupId, req.params.bidId
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async commitCollectiveOrders(req, res) {
+    try {
+      const result = await procurementCollectiveOrderService.convertQualifiedGroupToOrders(
+        req.user.id, req.params.groupId, req.body || {}, req.headers['x-idempotency-key']
+      );
+      res.status(result.is_replay ? 200 : 201).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async listCollectiveOrders(req, res) {
+    try {
+      const orders = await procurementCollectiveOrderService.listGroupOrders(
+        req.user.id, req.user.role, req.params.groupId
+      );
+      res.status(200).json({ success: true, data: { orders } });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async resolveCollectiveMoqReview(req, res) {
+    try {
+      const result = await procurementCollectiveOrderService.resolveMoqReview(
+        req.user.id, req.params.collectiveOrderId, req.body || {}
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async expireUnpaidCollectiveOrders(req, res) {
+    try {
+      const result = await procurementCollectiveOrderService.processExpiredCollectiveOrders({
+        groupId: req.params.groupId
+      });
+      res.status(200).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async createDeliveryRun(req, res) {
+    try {
+      const result = await procurementDeliveryRunService.createDeliveryRun(
+        req.user.id, req.body || {}, req.headers['x-idempotency-key']
+      );
+      res.status(result.is_replay ? 200 : 201).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async listSupplierDeliveryRuns(req, res) {
+    try {
+      const runs = await procurementDeliveryRunService.listSupplierRuns(req.user.id);
+      res.status(200).json({ success: true, data: { runs } });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async listEligibleDeliveryOrders(req, res) {
+    try {
+      const orders = await procurementDeliveryRunService.listEligibleOrdersForSupplier(req.user.id);
+      res.status(200).json({ success: true, data: { orders } });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async listAdminDeliveryRuns(req, res) {
+    try {
+      const runs = await procurementDeliveryRunService.listAdminRuns();
+      res.status(200).json({ success: true, data: { runs } });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async updateDeliveryRunStatus(req, res) {
+    try {
+      const result = await procurementDeliveryRunService.updateRunStatus(
+        req.user, req.params.runId, req.body?.status
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async updateDeliveryStopStatus(req, res) {
+    try {
+      const result = await procurementDeliveryRunService.updateStopStatus(
+        req.user, req.params.runId, req.params.stopId, req.body?.status, req.headers['x-idempotency-key']
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async getBuyerOrderDeliveryStop(req, res) {
+    try {
+      const stop = await procurementDeliveryRunService.getBuyerOrderDelivery(
+        req.user.id, req.params.orderId
+      );
+      res.status(200).json({ success: true, data: { stop } });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async getCollectiveOwnershipTransfer(req, res) {
+    try {
+      const result = await procurementCollectiveService.getOwnershipTransferStatus(
+        req.user.id, req.params.groupId
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async acceptCollectiveOwnershipTransfer(req, res) {
+    try {
+      const result = await procurementCollectiveService.acceptOwnershipTransfer(
+        req.user.id, req.params.groupId, req.headers['x-idempotency-key']
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
+  }
+
+  async declineCollectiveOwnershipTransfer(req, res) {
+    try {
+      const result = await procurementCollectiveService.declineOwnershipTransfer(
+        req.user.id, req.params.groupId
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (err) { this._smartError(res, err); }
   }
 }
 

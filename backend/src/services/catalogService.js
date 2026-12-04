@@ -7,6 +7,7 @@ const catalogRepo = require('../repositories/catalogRepository');
 const productRepo = require('../repositories/productRepo');
 const productSpecRepo = require('../repositories/productSpecificationRepo');
 const specificationService = require('./specificationService');
+const subscriptionEntitlementService = require('./subscriptionEntitlementService');
 
 class CatalogService {
   // ---------------------------------------------------------------------------
@@ -2009,6 +2010,124 @@ class CatalogService {
 
       await connection.commit();
       return archivedSku;
+    } catch (err) {
+      await connection.rollback();
+      throw err;
+    } finally {
+      connection.release();
+    }
+  }
+
+  async restoreSupplierProduct(supplierId, productId) {
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      const existing = await catalogRepo.findSupplierProductById(Number(productId), connection, true);
+      if (!existing) {
+        const err = new Error('Supplier product not found.');
+        err.status = 404;
+        err.code = 'PRODUCT_NOT_FOUND';
+        throw err;
+      }
+      if (Number(existing.supplier_id) !== Number(supplierId)) {
+        const err = new Error('You do not own this supplier product.');
+        err.status = 403;
+        err.code = 'FORBIDDEN';
+        throw err;
+      }
+      if (existing.status !== 'ARCHIVED') {
+        await connection.commit();
+        return existing;
+      }
+
+      const [familyRows] = await connection.query(
+        `SELECT f.id, f.is_active, f.approval_status, c.is_active AS category_active
+         FROM catalog_product_families f
+         JOIN catalog_categories c ON c.id = f.category_id
+         WHERE f.id = ? LIMIT 1`,
+        [existing.family_id]
+      );
+      if (!familyRows.length || Number(familyRows[0].is_active) !== 1 || familyRows[0].approval_status !== 'APPROVED' || Number(familyRows[0].category_active) !== 1) {
+        const err = new Error('Cannot restore product because its canonical product family is archived or inactive.');
+        err.status = 409;
+        err.code = 'FAMILY_ARCHIVED_OR_INACTIVE';
+        throw err;
+      }
+
+      await subscriptionEntitlementService.assertCanPublishInFamily(Number(supplierId), Number(existing.family_id), connection);
+
+      await connection.query(
+        `UPDATE supplier_products SET status = 'PUBLISHED', archived_at = NULL, updated_at = NOW() WHERE id = ?`,
+        [existing.id]
+      );
+      await connection.query(
+        `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, previous_value, new_value)
+         VALUES (?, 'SUPPLIER', 'SUPPLIER_PRODUCT_RESTORED', 'supplier_products', ?, ?, ?)`,
+        [Number(supplierId), existing.id, JSON.stringify({ status: 'ARCHIVED' }), JSON.stringify({ status: 'PUBLISHED', family_id: existing.family_id })]
+      );
+
+      const restored = await catalogRepo.findSupplierProductById(existing.id, connection);
+      await connection.commit();
+      return restored;
+    } catch (err) {
+      await connection.rollback();
+      throw err;
+    } finally {
+      connection.release();
+    }
+  }
+
+  async restoreSupplierSku(supplierId, skuId) {
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      const sku = await catalogRepo.findSupplierSkuById(Number(skuId), connection, true);
+      if (!sku) {
+        const err = new Error('Supplier SKU not found.');
+        err.status = 404;
+        err.code = 'SKU_NOT_FOUND';
+        throw err;
+      }
+      if (Number(sku.supplier_id) !== Number(supplierId)) {
+        const err = new Error('You do not own this physical SKU.');
+        err.status = 403;
+        err.code = 'FORBIDDEN';
+        throw err;
+      }
+      if (sku.status !== 'ARCHIVED') {
+        await connection.commit();
+        return sku;
+      }
+
+      const parentProduct = await catalogRepo.findSupplierProductById(sku.supplier_product_id, connection, true);
+      if (!parentProduct || parentProduct.status === 'ARCHIVED') {
+        const err = new Error('Restore the parent supplier product before restoring this physical SKU.');
+        err.status = 409;
+        err.code = 'PARENT_PRODUCT_ARCHIVED';
+        throw err;
+      }
+
+      await subscriptionEntitlementService.assertCanPublishInFamily(Number(supplierId), Number(parentProduct.family_id), connection);
+
+      await connection.query(
+        `UPDATE supplier_skus SET status = 'PUBLISHED', archived_at = NULL, updated_at = NOW() WHERE id = ?`,
+        [sku.id]
+      );
+      if (sku.linked_spec_id) {
+        await connection.query(
+          `UPDATE product_specifications SET lifecycle_status = 'PUBLISHED', updated_at = NOW() WHERE id = ? AND supplier_id = ? AND lifecycle_status = 'ARCHIVED'`,
+          [sku.linked_spec_id, Number(supplierId)]
+        );
+      }
+      await connection.query(
+        `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, previous_value, new_value)
+         VALUES (?, 'SUPPLIER', 'SUPPLIER_SKU_RESTORED', 'supplier_skus', ?, ?, ?)`,
+        [Number(supplierId), sku.id, JSON.stringify({ status: 'ARCHIVED' }), JSON.stringify({ status: 'PUBLISHED', supplier_product_id: sku.supplier_product_id })]
+      );
+
+      const restored = await catalogRepo.findSupplierSkuById(sku.id, connection);
+      await connection.commit();
+      return restored;
     } catch (err) {
       await connection.rollback();
       throw err;

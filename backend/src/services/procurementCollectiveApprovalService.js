@@ -3,6 +3,7 @@
 // Intentionally NO order, stock allocation or Safepay until independent settlement gate.
 const crypto=require('node:crypto');
 const db=require('../config/db');
+const collectiveNotify=require('./collectiveNotificationHelper');
 const exact=require('./exactDecimal');
 const feeService=require('./feeService');
 const fail=(code,message,statusCode=400)=>Object.assign(new Error(message),{code,statusCode});
@@ -16,7 +17,7 @@ class ProcurementCollectiveApprovalService {
  async _preview(conn,buyerId,groupId,bidId,lock=false){
   const buyer=id(buyerId),gid=id(groupId),bid=id(bidId);
   const [verified]=await conn.query(
-   "SELECT id FROM users WHERE id=? AND role='BUYER' AND is_verified=1 AND verification_status='VERIFIED' AND buyer_trust_status<>'SUSPENDED'",[buyer]);
+   "SELECT id FROM users WHERE id=? AND role='BUYER' AND is_verified=1 AND verification_status IN ('VERIFIED','EMAIL_VERIFIED') AND buyer_trust_status<>'SUSPENDED'",[buyer]);
   if(!verified.length)throw fail('BUYER_NOT_ELIGIBLE','Verified active B2B buyer required.',403);
   const [groups]=await conn.query("SELECT g.id,g.status,r.quote_deadline,g.qualification_policy FROM procurement_collective_groups g JOIN procurement_requests r ON r.id=g.request_id WHERE g.id=?"+(lock?' FOR UPDATE':''),[gid]);
   if(!groups.length)throw fail('GROUP_NOT_FOUND','Collective not found.',404);
@@ -27,11 +28,12 @@ class ProcurementCollectiveApprovalService {
   const member=members[0];
   if(!member||member.status!=='JOINED'||!member.consent_at)
    throw fail('PARTICIPANT_NOT_JOINED','Only a consented group participant can approve.',403);
-  const [bids]=await conn.query("SELECT b.id,b.status,b.current_version,v.id AS version_id,v.valid_until,v.full_snapshot FROM procurement_collective_bids b JOIN procurement_collective_bid_versions v ON v.bid_id=b.id AND v.version_number=b.current_version WHERE b.id=? AND b.group_id=?"+(lock?' FOR UPDATE':''),[bid,gid]);
+  const [bids]=await conn.query("SELECT b.id,b.status,b.current_version,v.id AS version_id,v.valid_until,v.consent_deadline,v.full_snapshot FROM procurement_collective_bids b JOIN procurement_collective_bid_versions v ON v.bid_id=b.id AND v.version_number=b.current_version WHERE b.id=? AND b.group_id=?"+(lock?' FOR UPDATE':''),[bid,gid]);
   const current=bids[0];
   if(!current||current.status!=='ACTIVE')throw fail('BID_NOT_AVAILABLE','Supplier bid unavailable.',404);
-  const [[valid]]=await conn.query('SELECT (? > UTC_TIMESTAMP()) AS bid_open',[current.valid_until]);
+  const [[valid]]=await conn.query('SELECT (? > UTC_TIMESTAMP()) AS bid_open, (? IS NULL OR ? >= UTC_TIMESTAMP()) AS consent_open',[current.valid_until,current.consent_deadline,current.consent_deadline]);
   if(Number(valid?.bid_open)!==1)throw fail('BID_EXPIRED','Supplier bid expired.',409);
+  if(Number(valid?.consent_open)!==1)throw fail('CONSENT_WINDOW_EXPIRED','The 12-hour buyer consent window has expired.',409);
   const bidTerms=decode(current.full_snapshot);
   if(bidTerms.coverage!=='FULL_BASKET')
    throw fail('PARTIAL_GROUP_BID_REQUIRES_CONSENT_POLICY','Partial group settlement requires additional buyer approvals.',409);
@@ -147,13 +149,14 @@ class ProcurementCollectiveApprovalService {
       if(members.length<Number(group.minimum_buyers))
         throw fail('GROUP_MINIMUM_UNMET','Too few consenting buyers.',409);
       const [bids]=await conn.query(
-        'SELECT b.id,b.supplier_id,b.status,b.current_version,v.id AS version_id,v.version_number,v.valid_until,v.full_snapshot FROM procurement_collective_bid_versions v JOIN procurement_collective_bids b ON b.id=v.bid_id WHERE v.id=? AND b.group_id=? FOR UPDATE',[version,gid]
+        'SELECT b.id,b.supplier_id,b.status,b.current_version,v.id AS version_id,v.version_number,v.valid_until,v.consent_deadline,v.full_snapshot FROM procurement_collective_bid_versions v JOIN procurement_collective_bids b ON b.id=v.bid_id WHERE v.id=? AND b.group_id=? FOR UPDATE',[version,gid]
       );
       const bid=bids[0];
       if(!bid||bid.status!=='ACTIVE'||Number(bid.current_version)!==Number(bid.version_number))
         throw fail('BID_NOT_CURRENT','Supplier bid changed.',409);
-      const [[valid]]=await conn.query('SELECT (? > UTC_TIMESTAMP()) AS live',[bid.valid_until]);
+      const [[valid]]=await conn.query('SELECT (? > UTC_TIMESTAMP()) AS live, (? IS NULL OR ? >= UTC_TIMESTAMP()) AS consent_live',[bid.valid_until,bid.consent_deadline,bid.consent_deadline]);
       if(Number(valid?.live)!==1)throw fail('BID_EXPIRED','Supplier bid expired.',409);
+      if(Number(valid?.consent_live)!==1)throw fail('CONSENT_WINDOW_EXPIRED','The 12-hour buyer consent window has expired.',409);
       const [approvals]=await conn.query(
         "SELECT id,participant_id,buyer_id FROM procurement_collective_buyer_approvals WHERE group_id=? AND bid_version_id=? AND status='CONSENTED_NOT_PAYABLE' ORDER BY participant_id FOR UPDATE",[gid,version]
       );
@@ -197,6 +200,12 @@ class ProcurementCollectiveApprovalService {
       if(updated.affectedRows!==1)
         throw fail('GROUP_QUALIFICATION_RACE','Group changed before qualification.',409);
       await conn.commit();
+      await collectiveNotify.notifyGroupQualified({
+        groupId: gid,
+        bidVersionId: version,
+        buyerIds: members.map((m) => Number(m.buyer_id)),
+        supplierId: bid.supplier_id
+      });
       return {qualification,is_replay:false};
     }catch(e){await conn.rollback();throw e}finally{conn.release()}
   }

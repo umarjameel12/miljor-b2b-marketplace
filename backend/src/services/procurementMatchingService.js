@@ -25,16 +25,25 @@ function parseZones(raw) {
 function matchingArea(zones, area) {
   if (!area || typeof area !== 'string') return false;
   const normalized = area.toLowerCase().replace(/[,]+/g,' ').replace(/\s+/g,' ').trim();
+  if (!normalized) return false;
+  const outsideCity = /\b(karachi|islamabad|rawalpindi|faisalabad|multan|peshawar|quetta)\b/.test(normalized);
   // Area matching is conservative. A supplier must explicitly cover the area,
-  // or indicate all Lahore. No fuzzy proximity or invented route distances.
+  // or indicate all Lahore (for Lahore addresses/clusters).
   return zones.some(z =>
-    ((z === 'all lahore' || z === 'lahore wide') && /\blahore\b/.test(normalized)) ||
-    normalized === z || normalized.startsWith(z+' ')
+    ((z === 'all lahore' || z === 'lahore wide') && !outsideCity) ||
+    normalized === z ||
+    normalized.startsWith(z+' ') ||
+    (z.length >= 4 && normalized.includes(z))
   );
 }
 function compatibleLine(item, row) {
   if (Number(item.family_id)!==Number(row.family_id)) return false;
-  if (String(item.unit).toLowerCase()!==String(row.purchasing_unit).toLowerCase()) return false;
+  if (String(item.unit).toLowerCase()!==String(row.purchasing_unit).toLowerCase()) {
+    try {
+      return !decimal.exactDecimalEquals(String(row.available_stock),'0',4) &&
+        decimal.exactDecimalGte(String(row.available_stock),'0',4);
+    } catch {return false;}
+  }
   try {
     return decimal.exactDecimalGte(String(row.available_stock),String(item.quantity),4) &&
       decimal.exactDecimalGte(String(item.quantity),String(row.buyer_min_qty),4);

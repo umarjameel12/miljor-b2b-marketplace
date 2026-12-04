@@ -163,13 +163,102 @@ class SupplierListingMutationService {
         await listingRepo.recordPriceChange(listingId, String(listing.base_unit_price),
           changes.base_unit_price, actor.id, payload.price_change_reason || 'Supplier price adjustment', conn);
       }
+      if (changes.status === 'ARCHIVED') {
+        changes.archived_at = new Date();
+        changes.archived_by = actor.id;
+      }
       if (Object.keys(changes).length) await listingRepo.update(listingId, changes, conn);
+      if (changes.status === 'ARCHIVED' && listing.status !== 'ARCHIVED') {
+        await conn.query(
+          `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, previous_value, new_value)
+           VALUES (?, ?, 'SUPPLIER_LISTING_ARCHIVED', 'supplier_listings', ?, ?, ?)`,
+          [actor.id, actor.role || 'SUPPLIER', listingId, JSON.stringify({ status: listing.status }), JSON.stringify({ status: 'ARCHIVED' })]
+        );
+      }
       await conn.commit();
       return await listingRepo.findById(listingId);
     } catch (error) {
       await conn.rollback();
       throw error;
     } finally { conn.release(); }
+  }
+
+  async restoreListing(listingId, actor, { targetStatus = 'PAUSED' } = {}) {
+    if (!Number.isSafeInteger(listingId) || listingId < 1) throw invalid('INVALID_LISTING_ID', 'Invalid listing ID');
+    const desired = String(targetStatus || 'PAUSED').toUpperCase();
+    if (!['PAUSED', 'ACTIVE'].includes(desired)) {
+      throw invalid('INVALID_STATUS', 'Restored listing status must be PAUSED or ACTIVE.');
+    }
+
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.query(
+        `SELECT sl.*, ps.family_id, ps.approval_status, ps.lifecycle_status, ps.is_active AS spec_active,
+                f.is_active AS family_active, f.approval_status AS family_approval, c.is_active AS category_active,
+                sk.status AS sku_status, sp.status AS product_status
+         FROM supplier_listings sl
+         JOIN product_specifications ps ON ps.id = sl.product_spec_id
+         JOIN catalog_product_families f ON f.id = ps.family_id
+         JOIN catalog_categories c ON c.id = f.category_id
+         LEFT JOIN supplier_skus sk ON sk.id = sl.supplier_sku_id
+         LEFT JOIN supplier_products sp ON sp.id = sl.supplier_product_id
+         WHERE sl.id = ? FOR UPDATE`,
+        [listingId]
+      );
+      if (!rows.length) throw invalid('LISTING_NOT_FOUND', 'Supplier listing not found', 404);
+      const listing = rows[0];
+      if (!['ADMIN', 'SUPER_ADMIN'].includes(actor.role) && Number(listing.supplier_id) !== Number(actor.id)) {
+        throw invalid('FORBIDDEN', 'You do not own this listing', 403);
+      }
+      if (listing.status !== 'ARCHIVED') {
+        await conn.commit();
+        return await listingRepo.findById(listingId);
+      }
+
+      if (listing.product_status && listing.product_status === 'ARCHIVED') {
+        throw invalid('PARENT_PRODUCT_ARCHIVED', 'Restore the parent supplier product before restoring this listing.', 409);
+      }
+      if (listing.sku_status && listing.sku_status === 'ARCHIVED') {
+        throw invalid('PARENT_SKU_ARCHIVED', 'Restore the parent physical SKU before restoring this listing.', 409);
+      }
+      if (Number(listing.family_active) !== 1 || listing.family_approval !== 'APPROVED' || Number(listing.category_active) !== 1) {
+        throw invalid('FAMILY_ARCHIVED_OR_INACTIVE', 'Cannot restore listing because its product family is archived or inactive.', 409);
+      }
+      if (desired === 'ACTIVE') {
+        const [eligible] = await conn.query(
+          `SELECT u.role, u.is_verified, u.verification_status AS user_status, sp.verification_status AS profile_status
+           FROM users u JOIN supplier_profiles sp ON sp.supplier_id = u.id WHERE u.id = ?`,
+          [listing.supplier_id]
+        );
+        if (!eligible[0] || eligible[0].user_status !== 'VERIFIED' || eligible[0].profile_status !== 'VERIFIED') {
+          throw invalid('SUPPLIER_NOT_VERIFIED', 'Supplier must be verified before activating listing.', 403);
+        }
+        if (!exact.exactDecimalGte(String(listing.available_stock), String(listing.buyer_min_qty), 2)) {
+          throw invalid('INSUFFICIENT_STOCK', 'Listing stock is below buyer minimum; restore as PAUSED and update stock.', 409);
+        }
+      }
+
+      await subscriptionEntitlementService.assertCanPublishInFamily(listing.supplier_id, Number(listing.family_id), conn);
+
+      await conn.query(
+        `UPDATE supplier_listings SET status = ?, archived_at = NULL, archived_by = NULL, updated_at = NOW() WHERE id = ?`,
+        [desired, listingId]
+      );
+      await conn.query(
+        `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, previous_value, new_value)
+         VALUES (?, ?, 'SUPPLIER_LISTING_RESTORED', 'supplier_listings', ?, ?, ?)`,
+        [actor.id, actor.role || 'SUPPLIER', listingId, JSON.stringify({ status: 'ARCHIVED' }), JSON.stringify({ status: desired })]
+      );
+
+      await conn.commit();
+      return await listingRepo.findById(listingId);
+    } catch (error) {
+      await conn.rollback();
+      throw error;
+    } finally {
+      conn.release();
+    }
   }
 }
 module.exports = new SupplierListingMutationService();

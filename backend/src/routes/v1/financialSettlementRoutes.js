@@ -142,6 +142,14 @@ router.get(
   (req, res) => financialSettlementController.getAdminOverview(req, res)
 );
 
+// Pool-level escrow hold & cohort delivery release readiness (Phase 3)
+router.get(
+  '/admin/pools-escrow',
+  protect,
+  authorizeAdmin,
+  (req, res) => financialSettlementController.getAdminPoolsEscrow(req, res)
+);
+
 // Financial audit trail
 router.get(
   '/audit-trail',
