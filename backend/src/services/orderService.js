@@ -343,7 +343,9 @@ class OrderService {
         deliveryFeeStr = '0.00';
       } else if (deliveryType === 'DOORSTEP') {
         // Doorstep delivery fee policy evaluation
-        if (pool.delivery_fee_policy === 'STANDARD_DELIVERY') {
+        if (pool.delivery_fee_policy === 'INCLUDED_IN_PRICE' || pool.delivery_fee_policy === 'FREE_DELIVERY') {
+          deliveryFeeStr = '0.00';
+        } else if (pool.delivery_fee_policy === 'STANDARD_DELIVERY') {
           deliveryFeeStr = '150.00'; // Approved standard delivery fee
         } else if (pool.delivery_fee_policy && pool.delivery_fee_policy.startsWith('FLAT_TRIP_FEE_')) {
           const parsedFee = pool.delivery_fee_policy.replace('FLAT_TRIP_FEE_', '');
@@ -629,17 +631,60 @@ class OrderService {
     );
     const totalRecords = countRows[0] ? Number(countRows[0].total) : 0;
 
-    const [rows] = await db.query(
-      `SELECT o.*, p.pool_code, ps.title AS product_title, ps.purchasing_unit, r.reservation_code 
-       FROM orders o
-       LEFT JOIN pools p ON o.pool_id = p.id
-       LEFT JOIN product_specifications ps ON p.product_spec_id = ps.id
-       LEFT JOIN reservations r ON o.reservation_id = r.id
-       ${whereSql}
-       ORDER BY o.id DESC
-       LIMIT ? OFFSET ?`,
-      [...queryParams, limitNum, offset]
-    );
+    let rows;
+    try {
+      [rows] = await db.query(
+        `SELECT o.*, p.pool_code, ps.title AS product_title, ps.purchasing_unit, r.reservation_code,
+                COALESCE(co.payment_deadline, ao.payment_deadline) AS payment_deadline,
+                COALESCE(
+                  co.grace_expires_at,
+                  CASE WHEN co.payment_deadline IS NOT NULL THEN DATE_ADD(co.payment_deadline, INTERVAL 30 MINUTE) END,
+                  ao.grace_expires_at,
+                  CASE WHEN ao.payment_deadline IS NOT NULL THEN DATE_ADD(ao.payment_deadline, INTERVAL 30 MINUTE) END
+                ) AS grace_expires_at,
+                CASE
+                  WHEN co.id IS NOT NULL THEN 'GROUPED'
+                  WHEN ao.id IS NOT NULL THEN 'SINGLE_BUSINESS'
+                  ELSE NULL
+                END AS procurement_flow,
+                CASE
+                  WHEN o.payment_status IN ('AWAITING_PAYMENT','PAYMENT_INITIATED')
+                   AND o.order_status = 'AWAITING_PAYMENT'
+                   AND COALESCE(co.payment_deadline, ao.payment_deadline) IS NOT NULL
+                   AND UTC_TIMESTAMP() > COALESCE(co.payment_deadline, ao.payment_deadline)
+                   AND UTC_TIMESTAMP() <= COALESCE(
+                     co.grace_expires_at,
+                     CASE WHEN co.payment_deadline IS NOT NULL THEN DATE_ADD(co.payment_deadline, INTERVAL 30 MINUTE) END,
+                     ao.grace_expires_at,
+                     CASE WHEN ao.payment_deadline IS NOT NULL THEN DATE_ADD(ao.payment_deadline, INTERVAL 30 MINUTE) END
+                   )
+                  THEN 1 ELSE 0
+                END AS in_payment_grace
+         FROM orders o
+         LEFT JOIN pools p ON o.pool_id = p.id
+         LEFT JOIN product_specifications ps ON p.product_spec_id = ps.id
+         LEFT JOIN reservations r ON o.reservation_id = r.id
+         LEFT JOIN procurement_collective_orders co ON co.order_id = o.id
+         LEFT JOIN procurement_award_orders ao ON ao.order_id = o.id
+         ${whereSql}
+         ORDER BY o.id DESC
+         LIMIT ? OFFSET ?`,
+        [...queryParams, limitNum, offset]
+      );
+    } catch (err) {
+      if (!['ER_NO_SUCH_TABLE', 'ER_BAD_FIELD_ERROR'].includes(err.code)) throw err;
+      [rows] = await db.query(
+        `SELECT o.*, p.pool_code, ps.title AS product_title, ps.purchasing_unit, r.reservation_code
+         FROM orders o
+         LEFT JOIN pools p ON o.pool_id = p.id
+         LEFT JOIN product_specifications ps ON p.product_spec_id = ps.id
+         LEFT JOIN reservations r ON o.reservation_id = r.id
+         ${whereSql}
+         ORDER BY o.id DESC
+         LIMIT ? OFFSET ?`,
+        [...queryParams, limitNum, offset]
+      );
+    }
 
     const formattedOrders = rows.map(order => ({
       id: order.id,
@@ -663,6 +708,10 @@ class OrderService {
       payment_status: order.payment_status,
       order_status: order.order_status,
       fulfillment_status: order.fulfillment_status,
+      payment_deadline: order.payment_deadline || null,
+      grace_expires_at: order.grace_expires_at || null,
+      in_payment_grace: Boolean(order.in_payment_grace),
+      procurement_flow: order.procurement_flow || null,
       allowed_actions: this._computeAllowedActions(order, actor.role),
       created_at: order.created_at,
       updated_at: order.updated_at

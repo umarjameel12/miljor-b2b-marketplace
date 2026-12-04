@@ -70,6 +70,31 @@ function startScheduler() {
     console.log('[Scheduler] B6 recurring draft worker enabled (no automatic payments)');
   }
 
+  // Phase 4E: Automated Collective Payment Expiry Worker, opt-in only.
+  // Disabled by default in development and production until explicitly authorized via BOTH flags.
+  if (process.env.COLLECTIVE_EXPIRY_WORKER_ENABLED === 'true' &&
+      process.env.COLLECTIVE_EXPIRY_RUNTIME_APPROVED === 'true') {
+    const collectiveExpiryWorker = require('./collectiveExpiryWorkerService');
+    const collectiveExpiryTask = cron.schedule('*/2 * * * *', async () => {
+      try {
+        const result = await collectiveExpiryWorker.runBatch({ limit: 20, leaseSeconds: 60 });
+        if (result.claimed || result.failed) {
+          console.log('[Scheduler] Collective expiry worker:', {
+            claimed: result.claimed,
+            processed: result.processed,
+            skipped_paid: result.skipped_paid,
+            recovered: result.recovered,
+            failed: result.failed
+          });
+        }
+      } catch (err) {
+        console.error('[Scheduler] Collective expiry worker failed:', err.code || err.message);
+      }
+    });
+    activeTasks.push(collectiveExpiryTask);
+    console.log('[Scheduler] Collective payment expiry worker enabled (opt-in)');
+  }
+
   console.log('✅ Scheduler active: Pool expiry every 10 min | Cleanup every hour');
 }
 

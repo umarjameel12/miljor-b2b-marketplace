@@ -412,19 +412,70 @@ class EmailService {
           html: this._renderOtpEmail({ name: payload.name, otp: payload.otp, purpose: 'PASSWORD_RESET' })
         };
 
-      case 'SECURITY_ALERT':
+      case 'SECURITY_ALERT': {
+        const escapedName = this._escapeHtml(payload.name || 'User');
+        const escapedMessage = this._escapeHtml(payload.message || 'Account security activity was detected.');
+        const timestamp = new Date().toISOString();
         return {
-          subject: 'MilJor Security Alert: Account Activity',
-          text: `Hello ${payload.name || 'User'},\n\n${payload.message}\n\nIf this was you, no action is needed. Otherwise, please contact MilJor support immediately.`,
-          html: `
-            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e5e7eb; border-radius: 8px;">
-              <h2 style="color: #2563eb;">MilJor Security Notification</h2>
-              <p>Hello <strong>${this._escapeHtml(payload.name || 'User')}</strong>,</p>
-              <p>${this._escapeHtml(payload.message)}</p>
-              <p style="color: #6b7280; font-size: 14px;">Event recorded at: ${new Date().toISOString()}</p>
-            </div>
-          `
+          subject: 'MilJor | Security Alert',
+          text: `Hi ${payload.name || 'User'},\n\n${payload.message}\n\nRecorded at: ${timestamp}\n\nIf this was you, no action is needed. Otherwise, please contact MilJor support immediately at miljorofficial@gmail.com.\n\nMilJor — Secure business procurement`,
+          html: `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
+  <title>Security Alert | MilJor</title>
+  <style>
+    :root { color-scheme:light dark; supported-color-schemes:light dark; }
+    @media (prefers-color-scheme:dark) {
+      .mj-page { background-color:#171917 !important; }
+      .mj-card { background-color:#252722 !important; border-color:#47483f !important; border-top-color:#d1b879 !important; }
+      .mj-box { background-color:#32332c !important; border-color:#877650 !important; }
+      .mj-heading { color:#faf5e9 !important; }
+      .mj-copy { color:#d0cabd !important; }
+      .mj-rule { border-top-color:#4a4b40 !important; }
+      .mj-accent { color:#e0c78f !important; }
+    }
+    [data-ogsc] .mj-page, [data-ogsb] .mj-page { background-color:#171917 !important; }
+    [data-ogsc] .mj-card, [data-ogsb] .mj-card { background-color:#252722 !important; border-color:#47483f !important; border-top-color:#d1b879 !important; }
+    [data-ogsc] .mj-box, [data-ogsb] .mj-box { background-color:#32332c !important; border-color:#877650 !important; }
+    [data-ogsc] .mj-heading, [data-ogsb] .mj-heading { color:#faf5e9 !important; }
+    [data-ogsc] .mj-copy, [data-ogsb] .mj-copy { color:#d0cabd !important; }
+    [data-ogsc] .mj-rule, [data-ogsb] .mj-rule { border-top-color:#4a4b40 !important; }
+    [data-ogsc] .mj-accent, [data-ogsb] .mj-accent { color:#e0c78f !important; }
+  </style>
+</head>
+<body style="margin:0;padding:0;background-color:#f5f2eb;font-family:Arial,Helvetica,sans-serif;color:#282824;">
+  <table class="mj-page" role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#f5f2eb" style="border-collapse:collapse;background-color:#f5f2eb;">
+    <tr><td align="center" style="padding:30px 14px;">
+      <table class="mj-card" role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#fffdf8" style="max-width:450px;border-collapse:separate;border-spacing:0;background-color:#fffdf8;border:1px solid #e6dfd2;border-top:5px solid #c8b276;border-radius:18px;box-shadow:0 10px 28px rgba(35,32,24,0.08);">
+        <tr><td style="padding:30px 34px 20px;">
+          <p class="mj-heading" style="font-family:Arial,Helvetica,sans-serif;font-size:20px;font-weight:700;letter-spacing:-0.5px;line-height:1.2;color:#282824;margin:0 0 24px;">MilJor<span class="mj-accent" style="color:#ab8850;">.</span></p>
+          <h1 class="mj-heading" style="font-family:Arial,Helvetica,sans-serif;font-size:24px;font-weight:700;letter-spacing:-0.5px;line-height:1.2;color:#282824;margin:0 0 12px;">Security Alert</h1>
+          <p class="mj-copy" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:#655e51;margin:0 0 18px;">Hi ${escapedName},</p>
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:separate;border-spacing:0;">
+            <tr><td class="mj-box" bgcolor="#faf4e7" style="background-color:#faf4e7;padding:16px 18px;border:1px solid #e9dcc2;border-radius:13px;">
+              <p class="mj-heading" style="font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.6;color:#282824;margin:0;">${escapedMessage}</p>
+            </td></tr>
+          </table>
+        </td></tr>
+        <tr><td style="padding:0 34px 26px;">
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:collapse;">
+            <tr><td class="mj-rule" style="border-top:1px solid #e9e2d6;font-size:0;line-height:0;height:0;">&nbsp;</td></tr>
+            <tr><td class="mj-copy" style="padding:14px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:17px;color:#766f63;">
+              Event recorded at ${timestamp}. If this was you, no action is needed. Otherwise, contact <span class="mj-accent" style="color:#ab8850;">miljorofficial@gmail.com</span> immediately.
+            </td></tr>
+          </table>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`
         };
+      }
 
       default:
         return {
@@ -532,7 +583,7 @@ class EmailService {
     // 1. Rate Limiting Check: Prevent spamming OTP resend (< 60s cooldown)
     const [recent] = await db.query(
       `SELECT created_at FROM email_verifications 
-       WHERE user_id = ? AND purpose = ? AND created_at > (NOW() - INTERVAL 60 SECOND)
+       WHERE user_id = ? AND purpose = ? AND created_at > (UTC_TIMESTAMP() - INTERVAL 60 SECOND)
        ORDER BY id DESC LIMIT 1`,
       [userId, purpose]
     );
@@ -548,7 +599,7 @@ class EmailService {
     // Prevents multiple concurrent valid OTPs
     await db.query(
       `UPDATE email_verifications 
-       SET consumed_at = NOW() 
+       SET consumed_at = UTC_TIMESTAMP() 
        WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL`,
       [userId, purpose]
     );
@@ -571,11 +622,11 @@ class EmailService {
     const rawOtp = this.generateOtp();
     const otpHmac = this.computeOtpHmac({ otp: rawOtp, userId, email, purpose });
 
-    // 4. Insert into email_verifications (10 minute expiry)
+    // 4. Insert into email_verifications (10 minute expiry, UTC)
     const [insertResult] = await db.query(
       `INSERT INTO email_verifications
         (user_id, email, otp_hash, purpose, expires_at)
-       VALUES (?, ?, ?, ?, NOW() + INTERVAL 10 MINUTE)`,
+       VALUES (?, ?, ?, ?, UTC_TIMESTAMP() + INTERVAL 10 MINUTE)`,
       [userId, email, otpHmac, purpose]
     );
     const verificationId = insertResult.insertId;
@@ -595,7 +646,7 @@ class EmailService {
       if (sendResult && sendResult.status === 'FAILED') {
         // Burn challenge immediately so phantom challenge is not left open
         await db.query(
-          'UPDATE email_verifications SET consumed_at = NOW() WHERE id = ?',
+          'UPDATE email_verifications SET consumed_at = UTC_TIMESTAMP() WHERE id = ?',
           [verificationId]
         );
         const err = new Error('Failed to deliver verification email. Please try again later.');
@@ -606,7 +657,7 @@ class EmailService {
     } catch (sendErr) {
       // Invalidate the challenge if dispatch failed
       await db.query(
-        'UPDATE email_verifications SET consumed_at = NOW() WHERE id = ?',
+        'UPDATE email_verifications SET consumed_at = UTC_TIMESTAMP() WHERE id = ?',
         [verificationId]
       );
       throw sendErr;
@@ -674,9 +725,9 @@ class EmailService {
 
     const trimmedOtp = otp.trim();
 
-    // Fetch latest active unconsumed OTP for this user and purpose
+    // Fetch latest active unconsumed OTP for this user and purpose (UTC comparison)
     const [rows] = await db.query(
-      `SELECT id, email, otp_hash, expires_at, attempts_count, (expires_at <= NOW()) AS is_expired 
+      `SELECT id, email, otp_hash, expires_at, attempts_count, (expires_at <= UTC_TIMESTAMP()) AS is_expired 
        FROM email_verifications
        WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL
        ORDER BY id DESC LIMIT 1`,
@@ -703,7 +754,7 @@ class EmailService {
     // Check brute-force attempts limit (max 5)
     if (record.attempts_count >= 5) {
       // Mark consumed to burn the compromised challenge
-      await db.query('UPDATE email_verifications SET consumed_at = NOW() WHERE id = ?', [record.id]);
+      await db.query('UPDATE email_verifications SET consumed_at = UTC_TIMESTAMP() WHERE id = ?', [record.id]);
       const err = new Error('Too many invalid attempts. Verification code invalidated. Please request a new code.');
       err.code = 'MAX_ATTEMPTS_EXCEEDED';
       err.statusCode = 429;
@@ -731,7 +782,7 @@ class EmailService {
 
     // Atomic race-proof consumption: Only one concurrent execution can succeed
     const [updateResult] = await db.query(
-      'UPDATE email_verifications SET consumed_at = NOW() WHERE id = ? AND consumed_at IS NULL',
+      'UPDATE email_verifications SET consumed_at = UTC_TIMESTAMP() WHERE id = ? AND consumed_at IS NULL',
       [record.id]
     );
 
@@ -756,12 +807,13 @@ class EmailService {
   async processOutboxBatch({ limit = 10 } = {}) {
     const safeLimit = Math.max(1, Math.min(50, parseInt(limit, 10) || 10));
 
-    // Fetch batch of QUEUED or retryable FAILED (attempt_count < 3) messages
+    // Fetch batch of QUEUED, retryable FAILED (attempt_count < 3), or expired SENDING claims (UTC)
     const [messages] = await db.query(
       `SELECT id, recipient_email, recipient_user_id, template_name, subject, payload_json, attempt_count
        FROM transactional_email_outbox
        WHERE (status = 'QUEUED')
-          OR (status = 'FAILED' AND attempt_count < 3 AND (last_attempted_at IS NULL OR last_attempted_at < (NOW() - INTERVAL 5 MINUTE)))
+          OR (status = 'FAILED' AND attempt_count < 3 AND (last_attempted_at IS NULL OR last_attempted_at < (UTC_TIMESTAMP() - INTERVAL 5 MINUTE)))
+          OR (status = 'SENDING' AND claim_expires_at IS NOT NULL AND claim_expires_at < UTC_TIMESTAMP() AND attempt_count < 3)
        ORDER BY id ASC
        LIMIT ?`,
       [safeLimit]
@@ -769,18 +821,29 @@ class EmailService {
 
     let succeeded = 0;
     let failed = 0;
+    let claimed = 0;
 
     for (const msg of messages) {
-      // Atomic claim to prevent concurrent worker duplicate sending
+      const claimToken = crypto.randomBytes(32).toString('hex');
+      // Atomic conditional claim into SENDING state to prevent concurrent duplicate sends
       const [claimResult] = await db.query(
         `UPDATE transactional_email_outbox
-         SET attempt_count = attempt_count + 1,
-             last_attempted_at = NOW()
-         WHERE id = ? AND status IN ('QUEUED', 'FAILED')`,
-        [msg.id]
+         SET status = 'SENDING',
+             claim_token = ?,
+             claim_expires_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 5 MINUTE),
+             attempt_count = attempt_count + 1,
+             last_attempted_at = UTC_TIMESTAMP()
+         WHERE id = ?
+           AND (
+             (status = 'QUEUED')
+             OR (status = 'FAILED' AND attempt_count < 3 AND (last_attempted_at IS NULL OR last_attempted_at < (UTC_TIMESTAMP() - INTERVAL 5 MINUTE)))
+             OR (status = 'SENDING' AND claim_expires_at IS NOT NULL AND claim_expires_at < UTC_TIMESTAMP() AND attempt_count < 3)
+           )`,
+        [claimToken, msg.id]
       );
 
       if (claimResult.affectedRows === 0) continue; // Claimed by peer worker
+      claimed++;
 
       let payload = {};
       try {
@@ -803,27 +866,31 @@ class EmailService {
         await db.query(
           `UPDATE transactional_email_outbox
            SET status = 'PROVIDER_ACCEPTED',
+               claim_token = NULL,
+               claim_expires_at = NULL,
                provider_message_id = ?,
-               sent_at = NOW(),
+               sent_at = UTC_TIMESTAMP(),
                last_error = NULL
-           WHERE id = ?`,
-          [sendResult.messageId || null, msg.id]
+           WHERE id = ? AND claim_token = ?`,
+          [sendResult.messageId || null, msg.id, claimToken]
         );
         succeeded++;
       } catch (sendErr) {
         await db.query(
           `UPDATE transactional_email_outbox
            SET status = 'FAILED',
+               claim_token = NULL,
+               claim_expires_at = NULL,
                last_error = ?
-           WHERE id = ?`,
-          [sendErr.message, msg.id]
+           WHERE id = ? AND claim_token = ?`,
+          [sendErr.message, msg.id, claimToken]
         );
         failed++;
       }
     }
 
     return {
-      processed: messages.length,
+      processed: claimed,
       succeeded,
       failed
     };

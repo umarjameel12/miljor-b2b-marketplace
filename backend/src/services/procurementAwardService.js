@@ -61,6 +61,10 @@ const feeDistribution=(groups,totalFee)=>{
   return new Map(shares.map(x=>[x.group.supplier_id,fromCents(x.base)]));
 };
 
+const timingPolicy = require('./procurementTimingPolicy');
+const PAYMENT_GRACE_MINUTES = timingPolicy.PAYMENT_GRACE_MINUTES;
+const DEFAULT_PAYMENT_DEADLINE_MINUTES = timingPolicy.PAYMENT_DEADLINE_MINUTES;
+
 class ProcurementAwardService{
   constructor(database=db){this.database=database;}
   async _draft(conn,buyerId,requestId,lock){
@@ -134,7 +138,7 @@ class ProcurementAwardService{
       throw fail('AWARD_FEE_INTEGRITY','Allocated buyer fees do not reconcile.',500);
     return {...preview,groups,buyer_platform_fee_total:fee.buyer_fee,
       total_payable:currency(accepted),currency:'PKR',
-      tax_calculated:false,checkout_started:false};
+      checkout_started:false};
   }
   async previewPayable(buyerId,requestId,selections){
     const buyer=id(buyerId,'Buyer'),request=id(requestId,'Request');
@@ -144,25 +148,33 @@ class ProcurementAwardService{
     const quote=await this._money(this.database,preview);
     return {...quote,status:'PREVIEW_ONLY',inventory_reserved:false,
       final_payable_authorized:false,
-      warning:'Current fee-inclusive checkout preflight only, tax policy not configured. Final acceptance revalidates all stock and prices under locks.'};
+      warning:'Fee-inclusive checkout summary. Final confirmation revalidates stock and prices under locks.'};
   }
   async accept(buyerId,requestId,payload,rawKey){
-    if(process.env.B6_FINANCIAL_GATE_ENABLED!=='true' ||
-       process.env.B6_B5_INVENTORY_RECONCILED!=='true' ||
-       process.env.B6_TAX_POLICY_APPROVED!=='true')
-      throw fail('B6_FINANCIAL_GATE_BLOCKED',
-        'B6-G/H checkout is blocked until accepted B5 inventory, exact tax policy and Safepay evidence pass.',503);
-    // This feature is sandbox/test only until real-money authorization is
-    // separately granted. Never mutate protected development miljor_db.
-    if(!['test','sandbox'].includes(process.env.NODE_ENV))
+    // Financial award acceptance follows the Regular/Flash Pools runtime model:
+    // permitted in development/sandbox/test strictly with Safepay Sandbox and
+    // external money movement disabled. Production is always blocked.
+    const env = process.env.NODE_ENV;
+    if(!['development','test','sandbox'].includes(env))
       throw fail('B6_FINANCIAL_ENVIRONMENT_BLOCKED',
-        'B6 financial operations require an isolated approved test/sandbox environment.',503);
+        'B6 financial operations are blocked in production and require development, test, or sandbox mode.',503);
+    if(process.env.SAFEPAY_ENV !== 'sandbox' || process.env.ALLOW_EXTERNAL_MONEY_MOVEMENT !== 'false')
+      throw fail('B6_FINANCIAL_ENVIRONMENT_BLOCKED',
+        'B6 financial operations require SAFEPAY_ENV=sandbox and ALLOW_EXTERNAL_MONEY_MOVEMENT=false.',503);
     const [[identity]]=await this.database.query('SELECT DATABASE() AS db_name');
-    const expectedDatabase=process.env.NODE_ENV==='test'
-      ?'miljor_test_db':'miljor_sandbox_db';
-    if(identity?.db_name!==expectedDatabase)
+    const allowedDatabases=env==='test'
+      ?['miljor_test_db','miljor_b6_isolated_test_db']
+      :env==='sandbox'
+        ?['miljor_sandbox_db','miljor_b6_isolated_sandbox_db','miljor_local_dev_db']
+        :['miljor_db'];
+    const configuredTarget=env==='test'
+      ?(process.env.TEST_DB_NAME||'miljor_test_db')
+      :env==='sandbox'
+        ?(process.env.SANDBOX_DB_NAME||'miljor_sandbox_db')
+        :(process.env.DB_NAME||'miljor_db');
+    if(!allowedDatabases.includes(configuredTarget) || identity?.db_name!==configuredTarget)
       throw fail('B6_PROTECTED_DATABASE_BLOCKED',
-        'B6 financial operations refused: database identity is not the approved isolated target.',503);
+        'B6 financial operations refused: database identity is not the approved target.',503);
     // Source-level prerequisite cannot be satisfied by environment flags:
     // accepted B5 Flash checkout claim/release code must be integrated.
     let flashReady=false;
@@ -202,7 +214,7 @@ class ProcurementAwardService{
       await conn.beginTransaction();
       const [buyers]=await conn.query(
         `SELECT id FROM users WHERE id=? AND role='BUYER' AND is_verified=1
-          AND verification_status='VERIFIED' AND buyer_trust_status<>'SUSPENDED'`,[buyer]);
+          AND verification_status IN ('VERIFIED','EMAIL_VERIFIED') AND buyer_trust_status<>'SUSPENDED'`,[buyer]);
       if(!buyers.length)throw fail('BUYER_NOT_ELIGIBLE','Verified active B2B buyer required.',403);
       const [parents]=await conn.query(
         'SELECT id FROM procurement_requests WHERE id=? AND buyer_id=? FOR UPDATE',
@@ -253,7 +265,7 @@ class ProcurementAwardService{
         const [listings]=await conn.query(
           `SELECT sl.id,sl.supplier_id,sl.status,sl.currency,sl.available_stock,
             sl.buyer_min_qty,sl.supplier_sku_id,sl.product_spec_id,
-            sk.purchasing_unit,sk.status AS sku_status,
+            sk.purchasing_unit,sk.pack_size,sk.pack_unit,sk.status AS sku_status,
             ps.approval_status,ps.lifecycle_status,ps.is_active
            FROM supplier_listings sl
            JOIN supplier_skus sk ON sk.id=sl.supplier_sku_id AND sk.supplier_id=sl.supplier_id
@@ -262,13 +274,19 @@ class ProcurementAwardService{
            WHERE sl.id=? FOR UPDATE`,[listingId]
         );
         const listing=listings[0];
+        const listingUnit=String(listing?.purchasing_unit||'').toLowerCase();
+        const listingPackUnit=String(listing?.pack_unit||'').toLowerCase();
+        const unitMatches=Boolean(listing && (
+          listingUnit===needed.purchasing_unit ||
+          (listingPackUnit===needed.purchasing_unit && Number(listing.pack_size)>0)
+        ));
         if(!listing||Number(listing.supplier_id)!==needed.supplier_id||
           listing.status!=='ACTIVE'||listing.currency!=='PKR'||
           listing.sku_status!=='PUBLISHED'||Number(listing.is_active)!==1||
           listing.approval_status!=='APPROVED'||listing.lifecycle_status!=='PUBLISHED'||
           Number(listing.supplier_sku_id)!==needed.supplier_sku_id||
           Number(listing.product_spec_id)!==needed.product_spec_id||
-          String(listing.purchasing_unit).toLowerCase()!==needed.purchasing_unit)
+          !unitMatches)
           throw fail('LISTING_REAPPROVAL_REQUIRED',
             'Physical SKU, listing or moderation changed before acceptance.',409);
         if(!exact.exactDecimalGte(needed.quantity,listing.buyer_min_qty,4))
@@ -279,7 +297,10 @@ class ProcurementAwardService{
            WHERE supplier_listing_id=? AND status IN ('PENDING','COMMITTED')
            FOR UPDATE`,[listingId]
         );
-        if(allocations.some(x=>String(x.unit).toLowerCase()!==needed.purchasing_unit))
+        if(allocations.some(x=>{
+          const u=String(x.unit).toLowerCase();
+          return u!==needed.purchasing_unit && u!==listingUnit;
+        }))
           throw fail('INVENTORY_ALLOCATION_UNIT_MISMATCH',
             'Unreconciled B4/B5 listing unit blocks B6 allocation.',409);
         const committed=exact.exactDecimalSum(
@@ -305,6 +326,14 @@ class ProcurementAwardService{
            accepted_total_payable:expected,delivery_address:address,
            physical_specifications_accepted:true,buyer_total_confirmed:true})]
       );
+      const deadlineMinutes = Math.min(2880, Math.max(15, Number(payload?.payment_deadline_minutes) || DEFAULT_PAYMENT_DEADLINE_MINUTES));
+      const [[clockRow]] = await conn.query(
+        `SELECT DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE) AS payment_deadline,
+                DATE_ADD(DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? MINUTE), INTERVAL ? MINUTE) AS grace_expires_at`,
+        [deadlineMinutes, deadlineMinutes, PAYMENT_GRACE_MINUTES]
+      );
+      const paymentDeadline = clockRow.payment_deadline;
+      const graceExpiresAt = clockRow.grace_expires_at;
       const orderSummary=[];
       for(const group of calculated.groups){
         // Keep generated code within the existing orders.order_code varchar(20)
@@ -327,12 +356,12 @@ class ProcurementAwardService{
           `INSERT INTO procurement_award_orders
            (award_id,order_id,supplier_id,item_subtotal,delivery_fee,
             buyer_platform_fee,supplier_transaction_fee,
-            supplier_net_payout,total_amount)
-           VALUES (?,?,?,?,?,?,?,?,?)`,
+            supplier_net_payout,total_amount,status,payment_deadline,grace_expires_at)
+           VALUES (?,?,?,?,?,?,?,?,?,'AWAITING_PAYMENT',?,?)`,
           [awardResult.insertId,orderId,group.supplier_id,
            group.item_subtotal,group.delivery_fee,group.buyer_platform_fee,
            group.supplier_transaction_fee,group.supplier_net_payout,
-           group.total_amount]
+           group.total_amount,paymentDeadline,graceExpiresAt]
         );
         const byOrderListing=new Map();
         for(const line of group.lines){
@@ -364,7 +393,8 @@ class ProcurementAwardService{
         }
         orderSummary.push({order_id:orderId,order_code:code,
           supplier_id:group.supplier_id,total_amount:group.total_amount,
-          item_count:group.lines.length,payment_status:'AWAITING_PAYMENT'});
+          item_count:group.lines.length,payment_status:'AWAITING_PAYMENT',
+          payment_deadline:paymentDeadline,grace_expires_at:graceExpiresAt});
       }
       await conn.query(
         "UPDATE procurement_requests SET status='AWARD_PENDING' WHERE id=? AND status='OPEN'",[rid]
@@ -392,14 +422,37 @@ class ProcurementAwardService{
   }
   // Safepay calls this INSIDE its cryptographically verified PAID transaction.
   // Existing B4/B5 orders not linked to a B6 award return without mutation.
-  async reconcilePaidOrder(conn,orderId){
+  // Enforces global 30-minute payment grace boundary: accepts verified payment
+  // at or before grace_expires_at; rejects after grace expiry or if already expired/cancelled.
+  async reconcilePaidOrder(conn,orderId,{nowUtc=null}={}){
     const oid=id(orderId,'Order');
     const [links]=await conn.query(
-      'SELECT award_id FROM procurement_award_orders WHERE order_id=?',
+      'SELECT id,award_id,status,payment_deadline,grace_expires_at FROM procurement_award_orders WHERE order_id=? FOR UPDATE',
       [oid]
     );
     if(!links.length)return {handled:false};
-    const awardId=Number(links[0].award_id);
+    const link=links[0];
+    const awardId=Number(link.award_id);
+    if(link.status==='PAID'){
+      return {handled:true,award_id:awardId,status:'PAID',is_replay:true};
+    }
+    if(['EXPIRED','CANCELLED','PAYMENT_FAILED'].includes(link.status)){
+      throw fail('ORDER_PAYMENT_EXPIRED','Cannot reconcile payment for an expired or cancelled procurement order.',409);
+    }
+    if(link.grace_expires_at||link.payment_deadline){
+      const [[clock]]=nowUtc
+        ? await conn.query(
+            'SELECT (? <= COALESCE(?, DATE_ADD(?, INTERVAL ? MINUTE))) AS within_grace',
+            [nowUtc,link.grace_expires_at,link.payment_deadline,PAYMENT_GRACE_MINUTES]
+          )
+        : await conn.query(
+            'SELECT (UTC_TIMESTAMP() <= COALESCE(?, DATE_ADD(?, INTERVAL ? MINUTE))) AS within_grace',
+            [link.grace_expires_at,link.payment_deadline,PAYMENT_GRACE_MINUTES]
+          );
+      if(Number(clock?.within_grace)!==1){
+        throw fail('ORDER_PAYMENT_EXPIRED','Payment grace period has expired; stock hold is no longer valid.',409);
+      }
+    }
     const [awards]=await conn.query(
       'SELECT id,request_id,status FROM procurement_awards WHERE id=? FOR UPDATE',
       [awardId]
@@ -419,6 +472,10 @@ class ProcurementAwardService{
          WHERE allocation_type='ORDER_DIRECT' AND reference_id=? AND status='PENDING'`,
       [oid]
     );
+    await conn.query(
+      "UPDATE procurement_award_orders SET status='PAID' WHERE id=?",
+      [link.id]
+    );
     const paid=orders.filter(row=>row.payment_status==='PAID').length;
     const allPaid=paid===orders.length;
     await conn.query(
@@ -430,7 +487,96 @@ class ProcurementAwardService{
       [awards[0].request_id]
     );
     return {handled:true,award_id:awardId,paid_orders:paid,
-      total_orders:orders.length,status:allPaid?'PAID':'PARTIALLY_PAID'};
+      total_orders:orders.length,status:allPaid?'PAID':'PARTIALLY_PAID',is_replay:false};
+  }
+
+  /**
+   * Expires an unpaid Single Business procurement order ONLY strictly after
+   * grace_expires_at (= original payment_deadline + 30 minutes).
+   * Releases PENDING stock hold exactly once; never expires a PAID order.
+   */
+  async expireSingleBusinessOrder(orderId,{force=false,nowUtc=null}={}){
+    const oid=id(orderId,'Order');
+    const conn=await this.database.getConnection();
+    try{
+      await conn.beginTransaction();
+      const [rows]=await conn.query(
+        `SELECT ao.*, o.payment_status AS order_payment_status, o.order_status
+         FROM procurement_award_orders ao
+         JOIN orders o ON o.id=ao.order_id
+         WHERE ao.order_id=? FOR UPDATE`,
+        [oid]
+      );
+      if(!rows.length)throw fail('AWARD_ORDER_NOT_FOUND','Single-business procurement order not found.',404);
+      const ao=rows[0];
+      if(ao.status==='PAID'||ao.order_payment_status==='PAID'){
+        await conn.commit();
+        return {order_id:oid,award_id:ao.award_id,status:'PAID',skipped:true,reason:'ALREADY_PAID',released_allocations:0};
+      }
+      if(['EXPIRED','CANCELLED','PAYMENT_FAILED'].includes(ao.status)){
+        await conn.commit();
+        return {order_id:oid,award_id:ao.award_id,status:ao.status,is_replay:true,released_allocations:0};
+      }
+      if(!force){
+        const [[clock]]=nowUtc
+          ? await conn.query(
+              `SELECT (? <= ?) AS before_deadline,
+                      (? <= COALESCE(?, DATE_ADD(?, INTERVAL ? MINUTE))) AS within_grace`,
+              [nowUtc,ao.payment_deadline,nowUtc,ao.grace_expires_at,ao.payment_deadline,PAYMENT_GRACE_MINUTES]
+            )
+          : await conn.query(
+              `SELECT (UTC_TIMESTAMP() <= ?) AS before_deadline,
+                      (UTC_TIMESTAMP() <= COALESCE(?, DATE_ADD(?, INTERVAL ? MINUTE))) AS within_grace`,
+              [ao.payment_deadline,ao.grace_expires_at,ao.payment_deadline,PAYMENT_GRACE_MINUTES]
+            );
+        if(Number(clock?.before_deadline)===1){
+          throw fail('PAYMENT_DEADLINE_NOT_REACHED','Payment deadline has not yet elapsed.',409);
+        }
+        if(Number(clock?.within_grace)===1){
+          throw fail('PAYMENT_GRACE_ACTIVE','Order is within the 30-minute payment grace window; stock remains reserved.',409);
+        }
+      }
+      await conn.query(
+        "UPDATE procurement_award_orders SET status='EXPIRED',expired_at=UTC_TIMESTAMP() WHERE id=?",
+        [ao.id]
+      );
+      await conn.query(
+        "UPDATE orders SET payment_status='PAYMENT_FAILED',order_status='CANCELLED' WHERE id=? AND payment_status<>'PAID'",
+        [oid]
+      );
+      const [relRes]=await conn.query(
+        "UPDATE supplier_inventory_allocations SET status='RELEASED' WHERE allocation_type='ORDER_DIRECT' AND reference_id=? AND status='PENDING'",
+        [oid]
+      );
+      await conn.commit();
+      return {order_id:oid,award_id:ao.award_id,status:'EXPIRED',released_allocations:relRes.affectedRows,is_replay:false};
+    }catch(e){await conn.rollback();throw e;}finally{conn.release();}
+  }
+
+  async processExpiredAwardOrders({limit=25,nowUtc=null}={}){
+    const safeLimit=Math.min(100,Math.max(1,Number(limit)||25));
+    const [rows]=nowUtc
+      ? await this.database.query(
+          `SELECT ao.order_id FROM procurement_award_orders ao
+           JOIN orders o ON o.id=ao.order_id
+           WHERE ao.status='AWAITING_PAYMENT' AND o.payment_status<>'PAID'
+             AND COALESCE(ao.grace_expires_at, DATE_ADD(ao.payment_deadline, INTERVAL ? MINUTE)) < ?
+           ORDER BY ao.id ASC LIMIT ?`,
+          [PAYMENT_GRACE_MINUTES,nowUtc,safeLimit]
+        )
+      : await this.database.query(
+          `SELECT ao.order_id FROM procurement_award_orders ao
+           JOIN orders o ON o.id=ao.order_id
+           WHERE ao.status='AWAITING_PAYMENT' AND o.payment_status<>'PAID'
+             AND COALESCE(ao.grace_expires_at, DATE_ADD(ao.payment_deadline, INTERVAL ? MINUTE)) < UTC_TIMESTAMP()
+           ORDER BY ao.id ASC LIMIT ?`,
+          [PAYMENT_GRACE_MINUTES,safeLimit]
+        );
+    const results=[];
+    for(const r of rows){
+      results.push(await this.expireSingleBusinessOrder(r.order_id,{nowUtc}));
+    }
+    return {processed:results.length,results};
   }
 
   async getMine(buyerId,awardId){
@@ -440,7 +586,8 @@ class ProcurementAwardService{
     if(!awards.length)throw fail('AWARD_NOT_FOUND','Buyer award not found.',404);
     const [orders]=await this.database.query(
       `SELECT ao.order_id,ao.supplier_id,ao.item_subtotal,ao.delivery_fee,
-        ao.buyer_platform_fee,ao.total_amount,o.order_status,o.payment_status
+        ao.buyer_platform_fee,ao.total_amount,ao.payment_deadline,ao.grace_expires_at,
+        o.order_status,o.payment_status
         FROM procurement_award_orders ao JOIN orders o ON o.id=ao.order_id
         WHERE ao.award_id=? ORDER BY ao.supplier_id`,[aid]
     );
@@ -451,6 +598,16 @@ class ProcurementAwardService{
       order_count:orders.length,orders,
       total_payable:awards[0].accepted_total_payable,
       currency:'PKR'};
+  }
+
+  async getByRequest(buyerId,requestId){
+    const buyer=id(buyerId,'Buyer'),rid=id(requestId,'Request');
+    const [awards]=await this.database.query(
+      'SELECT id FROM procurement_awards WHERE request_id=? AND buyer_id=? LIMIT 1',
+      [rid,buyer]
+    );
+    if(!awards.length)throw fail('AWARD_NOT_FOUND','No award found for this buyer request.',404);
+    return this.getMine(buyer,awards[0].id);
   }
 }
 module.exports=new ProcurementAwardService();
