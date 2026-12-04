@@ -355,7 +355,7 @@ async function runSecuritySuite() {
         method: 'POST',
         body: {
           identifier: 'admin@miljor.com',
-          password: 'Password123'
+          password: process.env.ADMIN_PASSWORD || 'Password123'
         }
       });
       assert.strictEqual(res.status, 200);

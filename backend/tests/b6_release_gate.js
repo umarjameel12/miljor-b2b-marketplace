@@ -6,7 +6,11 @@ const path=require('node:path');
 const mysql=require('mysql2/promise');
 require('dotenv').config({path:path.resolve(__dirname,'../.env')});
 const root=path.resolve(__dirname,'..');
-const TEST_DB='miljor_test_db';
+const ALLOWED_TEST_DBS = ['miljor_test_db', 'miljor_b6_isolated_test_db'];
+const TEST_DB = process.env.MILJOR_ISOLATED_TEST_DB || 'miljor_test_db';
+if (!ALLOWED_TEST_DBS.includes(TEST_DB)) {
+  throw Error('Refusing to run on non-isolated database: ' + TEST_DB);
+}
 const suites=[
   // Pure policy, source safety and canonical family UI checks.
   'b6_backend_hardening_source_gate.js',
@@ -72,7 +76,7 @@ const suites=[
        process.env.DB_NAME===TEST_DB){
       const fixture=spawnSync(process.execPath,
         [path.join(root,'database','seed_b6_fixtures.js')],
-        {cwd:root,env:{...process.env,NODE_ENV:'test',TEST_DB_NAME:TEST_DB},
+        {cwd:root,env:{...process.env,NODE_ENV:'test',TEST_DB_NAME:TEST_DB,MILJOR_ISOLATED_TEST_DB:TEST_DB},
           stdio:'inherit'});
       if(fixture.error)throw fixture.error;
       if(fixture.status!==0)throw Error('B6_TEST_FIXTURE_BOOTSTRAP_FAILED: supplier-owned listing fixture');
@@ -80,7 +84,7 @@ const suites=[
     }
     console.log('Running '+file);
     const result=spawnSync(process.execPath,[path.join(root,'tests',file)],{
-      cwd:root,env:{...process.env,NODE_ENV:'test',TEST_DB_NAME:TEST_DB},stdio:'inherit'
+      cwd:root,env:{...process.env,NODE_ENV:'test',TEST_DB_NAME:TEST_DB,MILJOR_ISOLATED_TEST_DB:TEST_DB},stdio:'inherit'
     });
     if(result.error)throw result.error;
     if(result.status!==0)throw Error('FAIL: '+file+' (exit '+result.status+')');

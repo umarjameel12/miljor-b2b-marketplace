@@ -166,7 +166,12 @@ async function runMasterRegression() {
 
   // Ensure test baseline is clean and regular pools maintain active future expiry across calendar dates
   const setupConn = await mysql.createConnection({ host, user, password, database: 'miljor_test_db' });
-  await setupConn.query('DELETE FROM pool_delivery_clusters');
+  await setupConn.query('SET FOREIGN_KEY_CHECKS = 0');
+  try {
+    await setupConn.query('DELETE FROM pool_delivery_clusters');
+  await setupConn.query('DELETE FROM procurement_delivery_choice_events');
+  await setupConn.query('DELETE FROM procurement_order_delivery_choices');
+  await setupConn.query('DELETE FROM procurement_delivery_stops');
   await setupConn.query('DELETE FROM delivery_quotes');
   await setupConn.query('DELETE FROM buyer_delivery_addresses');
   await setupConn.query('DELETE FROM supplier_pickup_points');
@@ -175,16 +180,17 @@ async function runMasterRegression() {
   await setupConn.query('DELETE FROM email_verifications');
   await setupConn.query('DELETE FROM transactional_email_outbox');
   await setupConn.query('DELETE FROM supplier_disbursement_instructions');
-  await setupConn.query('DELETE FROM financial_holds');
+  await setupConn.query('DELETE FROM payment_webhook_events');
+  await setupConn.query('DELETE FROM payment_attempts');
   await setupConn.query('DELETE FROM refund_obligations');
   await setupConn.query('DELETE FROM supplier_payables');
   await setupConn.query('DELETE FROM provider_settlement_batches');
+  await setupConn.query('DELETE FROM payments');
+  await setupConn.query('DELETE FROM procurement_delivery_payment_contracts');
+  await setupConn.query('DELETE FROM financial_holds');
   await setupConn.query('DELETE FROM order_dispute_events');
   await setupConn.query('DELETE FROM order_disputes');
   await setupConn.query('DELETE FROM order_fulfillment_events');
-  await setupConn.query('DELETE FROM payment_webhook_events');
-  await setupConn.query('DELETE FROM payment_attempts');
-  await setupConn.query('DELETE FROM payments');
   await setupConn.query('DELETE FROM financial_audit_events');
   await setupConn.query('DELETE FROM platform_ledger');
   await setupConn.query('DELETE FROM orders');
@@ -197,8 +203,11 @@ async function runMasterRegression() {
   await setupConn.query('DELETE FROM supplier_inventory_allocations');
   await setupConn.query('DELETE FROM pool_price_tiers WHERE pool_id > 2');
   await setupConn.query('DELETE FROM pools WHERE id > 2');
-  await setupConn.query("UPDATE pools SET current_qty = 0, status = 'ACTIVE', expires_at = DATE_ADD(NOW(), INTERVAL 30 DAY), coverage_policy = 'LEGACY_REVIEW_REQUIRED' WHERE id IN (1, 2)");
-  await setupConn.end();
+    await setupConn.query("UPDATE pools SET current_qty = 0, status = 'ACTIVE', expires_at = DATE_ADD(NOW(), INTERVAL 30 DAY), coverage_policy = 'LEGACY_REVIEW_REQUIRED' WHERE id IN (1, 2)");
+  } finally {
+    await setupConn.query('SET FOREIGN_KEY_CHECKS = 1');
+    await setupConn.end();
+  }
 
   const overallStartTime = Date.now();
   const results = [];

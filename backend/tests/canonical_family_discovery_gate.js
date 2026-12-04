@@ -11,7 +11,12 @@ const legacy = read('backend/database/migrations/033_canonical_catalog_and_moder
 const catalog = read('frontend/src/api/catalog.js');
 assert.match(pools, /catalogApi\.getFamilies\(\)/);
 assert.match(pools, /catalogApi\.getCategories\(\)/);
-assert.match(pools, /filteredFamilies\.map/);
+assert.match(pools, /const\s+filteredFamilies\s*=\s*families\.filter\(/);
+assert.ok(
+  /filteredFamilies\.map\(/.test(pools) ||
+  (/filteredFamilies\.reduce\(/.test(pools) && /categoryFamilies\.map\(/.test(pools)),
+  'PoolsPage must render filteredFamilies'
+);
 assert.doesNotMatch(pools, /16 Staple Specifications|16 Authoritative|productsApi|filteredProducts|prod\.brand|prod\.moq_buyer/);
 assert.doesNotMatch(pools, /family\.urdu_name|English or Urdu|lang=\"ur\"/); // Buyer family UI is English only.
 assert.match(pools, /family\.category_id/);

@@ -2,8 +2,11 @@
 // backend/tests/package_e2_catalog_foundation_gate.js
 // MilJor Package E2 Gate 1: Canonical Catalog Foundation & Migration 033 Gate
 // =============================================================================
+const ALLOWED_TEST_DBS = ['miljor_test_db', 'miljor_b6_isolated_test_db'];
+const TEST_DB = process.env.MILJOR_ISOLATED_TEST_DB || 'miljor_test_db';
+if (!ALLOWED_TEST_DBS.includes(TEST_DB)) throw new Error('Refusing non-isolated database: ' + TEST_DB);
 process.env.NODE_ENV = 'test';
-process.env.TEST_DB_NAME = 'miljor_test_db';
+process.env.TEST_DB_NAME = TEST_DB;
 
 const assert = require('assert');
 const http = require('http');
@@ -59,8 +62,18 @@ function request(method, path, body = null, token = null) {
 
   try {
     const [dbCheck] = await db.query('SELECT DATABASE() as db');
-    assert.strictEqual(dbCheck[0].db, 'miljor_test_db', 'Must run strictly against miljor_test_db');
+    assert.strictEqual(dbCheck[0].db, TEST_DB, `Must run strictly against ${TEST_DB}`);
     console.log(`🔒 Active Test Database Verified: '${dbCheck[0].db}'\n`);
+
+    let devBaselineBefore = null;
+    if (TEST_DB === 'miljor_b6_isolated_test_db' && process.env.MILJOR_TEST_ONLY_MIGRATIONS !== '1') {
+      const [devSchemas] = await db.query("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'miljor_db'");
+      if (devSchemas.length > 0) {
+        const [[{ uCount }]] = await db.query('SELECT COUNT(*) as uCount FROM miljor_db.users');
+        const [[{ pCount }]] = await db.query('SELECT COUNT(*) as pCount FROM miljor_db.products');
+        devBaselineBefore = { uCount: Number(uCount), pCount: Number(pCount) };
+      }
+    }
 
     server = app.listen(0);
     const { port } = server.address();
@@ -72,7 +85,7 @@ function request(method, path, body = null, token = null) {
 
       const [tables] = await db.query(`
         SELECT TABLE_NAME FROM information_schema.TABLES
-        WHERE TABLE_SCHEMA = 'miljor_test_db'
+        WHERE TABLE_SCHEMA = DATABASE()
           AND TABLE_NAME IN ('catalog_categories', 'catalog_product_families', 'catalog_requests', 'catalog_moderation_logs')
       `);
       assert.strictEqual(tables.length, 4);
@@ -191,6 +204,19 @@ function request(method, path, body = null, token = null) {
         );
         assert.strictEqual(schemas.length,0,
           'Protected DB names must not be provisioned in disposable CI MySQL');
+        return;
+      }
+      if (TEST_DB === 'miljor_b6_isolated_test_db') {
+        const [[{ isoUsers }]] = await db.query('SELECT COUNT(*) as isoUsers FROM users');
+        const [[{ isoProds }]] = await db.query('SELECT COUNT(*) as isoProds FROM products');
+        assert.ok(Number(isoUsers) >= 7, 'Isolated DB must contain deterministic synthetic user baseline (>= 7)');
+        assert.strictEqual(Number(isoProds), 11, 'Isolated DB must contain exactly 11 canonical baseline products');
+        if (devBaselineBefore) {
+          const [[{ uCount }]] = await db.query('SELECT COUNT(*) as uCount FROM miljor_db.users');
+          const [[{ pCount }]] = await db.query('SELECT COUNT(*) as pCount FROM miljor_db.products');
+          assert.strictEqual(Number(uCount), devBaselineBefore.uCount, 'miljor_db users count must remain unchanged (zero test pollution)');
+          assert.strictEqual(Number(pCount), devBaselineBefore.pCount, 'miljor_db products count must remain unchanged (zero test pollution)');
+        }
         return;
       }
       const devConn = await mysql.createConnection({
